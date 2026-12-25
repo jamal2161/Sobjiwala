@@ -8,6 +8,7 @@ import { CustomerApp } from './components/customer/CustomerApp';
 import { AdminApp } from './components/admin/AdminApp';
 import { RiderApp } from './components/rider/RiderApp';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { InstallAppPopup } from './components/InstallAppPopup';
 import { applyPortalPwaMeta, detectAppPortal, getPortalPath, type AppPortal } from './utils/appRoute';
 import { scrollToTopInstant } from './utils/scroll';
 
@@ -51,6 +52,8 @@ const AppRouter: React.FC = () => {
     applyPortalPwaMeta(portal);
   }, [portal]);
 
+  let content: React.ReactNode;
+
   if (!authReady) {
     const loadingBg =
       portal === 'admin'
@@ -64,7 +67,7 @@ const AppRouter: React.FC = () => {
         : portal === 'rider'
         ? Truck
         : ShoppingBasket;
-    return (
+    content = (
       <div className={`min-h-screen ${loadingBg} flex flex-col items-center justify-center gap-4 text-white p-6`}>
         <div className="w-16 h-16 rounded-3xl bg-white/15 flex items-center justify-center animate-pulse">
           <PortalIcon className="w-9 h-9 text-[#DCF8C6]" />
@@ -79,20 +82,11 @@ const AppRouter: React.FC = () => {
         <p className="text-sm text-white/80">{tr('লোড হচ্ছে, একটু অপেক্ষা করুন...', 'Loading, please wait...')}</p>
       </div>
     );
-  }
-
-  if (passwordRecoveryMode || !firebaseUser || !profile) {
-    return (
-      <>
-        <AuthScreen portal={portal} onPortalChange={navigatePortal} />
-        <OfflineIndicator />
-      </>
-    );
-  }
-
-  // Gentle portal guard: if a customer opens /admin or /rider while logged in as customer
-  if (portal === 'admin' && !isAdmin) {
-    return (
+  } else if (passwordRecoveryMode || !firebaseUser || !profile) {
+    content = <AuthScreen portal={portal} onPortalChange={navigatePortal} />;
+  } else if (portal === 'admin' && !isAdmin) {
+    // Gentle portal guard: if a customer opens /admin or /rider while logged in as customer
+    content = (
       <div className="min-h-screen bg-[#F6F8F7] flex items-center justify-center p-5">
         <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 shadow-sm p-6 text-center space-y-4">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center">
@@ -127,13 +121,10 @@ const AppRouter: React.FC = () => {
             </button>
           </div>
         </div>
-        <OfflineIndicator />
       </div>
     );
-  }
-
-  if (portal === 'rider' && !isRider && !isAdmin) {
-    return (
+  } else if (portal === 'rider' && !isRider && !isAdmin) {
+    content = (
       <div className="min-h-screen bg-[#F6F8F7] flex items-center justify-center p-5">
         <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 shadow-sm p-6 text-center space-y-4">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center">
@@ -166,14 +157,16 @@ const AppRouter: React.FC = () => {
             </button>
           </div>
         </div>
-        <OfflineIndicator />
       </div>
     );
+  } else {
+    content = isAdmin ? <AdminApp /> : isRider ? <RiderApp /> : <CustomerApp />;
   }
 
   return (
     <>
-      {isAdmin ? <AdminApp /> : isRider ? <RiderApp /> : <CustomerApp />}
+      {content}
+      <InstallAppPopup portal={portal} disabled={passwordRecoveryMode} />
       <OfflineIndicator />
     </>
   );

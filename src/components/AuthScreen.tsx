@@ -17,7 +17,6 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { LanguageToggle } from './LanguageToggle';
 import { HERO_BANNER_IMAGE } from '../data/seedProducts';
-import { PWAInstallButton } from './PWAInstallButton';
 import type { AppPortal } from '../utils/appRoute';
 import {
   captureReferralCodeFromUrl,
@@ -681,20 +680,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
               </p>
             )}
           </div>
-        </div>
-
-        {/* One-Click Install App Card */}
-        <div className="w-full max-w-md">
-          <PWAInstallButton
-            portal={
-              effectiveMode === 'admin_login'
-                ? 'admin'
-                : effectiveMode === 'rider_login'
-                ? 'rider'
-                : 'customer'
-            }
-            variant="card"
-          />
         </div>
       </div>
     </div>
