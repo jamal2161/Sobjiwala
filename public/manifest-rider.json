@@ -1,0 +1,33 @@
+{
+  "id": "/rider",
+  "name": "সবজিওয়ালা রাইডার",
+  "short_name": "সবজিওয়ালা Rider",
+  "description": "ডেলিভারি রাইডার অ্যাপ — লাইভ জিপিএস ও অর্ডার ট্র্যাকিং",
+  "start_url": "/rider",
+  "scope": "/rider",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#0f766e",
+  "lang": "bn",
+  "icons": [
+    {
+      "src": "/rider-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/rider-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/rider-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
