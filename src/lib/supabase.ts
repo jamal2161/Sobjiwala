@@ -32,6 +32,7 @@ import {
   type SavedAddress,
   type ShopSettings,
 } from '../types';
+import { detectAppPortal, type AppPortal } from '../utils/appRoute';
 
 export const SUPABASE_URL =
   (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
@@ -44,11 +45,30 @@ export const SUPABASE_PUBLISHABLE_KEY =
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'romjan147@gmail.com';
 
+export const ACTIVE_PORTAL: AppPortal = detectAppPortal();
+
+export function getAuthStorageKey(portal: AppPortal = ACTIVE_PORTAL): string {
+  // Match Supabase JS v2's default key for customer so existing customers stay signed in.
+  // Use isolated keys for admin and rider so all three portals can stay logged in
+  // simultaneously on the same phone (different tabs or installed PWAs).
+  let projectRef = 'sobjiwala';
+  try {
+    const firstPart = new URL(SUPABASE_URL).hostname.split('.')[0];
+    if (firstPart) projectRef = firstPart;
+  } catch {
+    // Fallback prefix
+  }
+  if (portal === 'admin') return `sb-${projectRef}-auth-token-admin`;
+  if (portal === 'rider') return `sb-${projectRef}-auth-token-rider`;
+  return `sb-${projectRef}-auth-token`;
+}
+
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
     detectSessionInUrl: true,
+    storageKey: getAuthStorageKey(ACTIVE_PORTAL),
   },
 });
 

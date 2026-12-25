@@ -27,8 +27,7 @@ const AppRouter: React.FC = () => {
     const handlePop = () => {
       const next = detectAppPortal();
       if (next !== portalRef.current) {
-        setPortal(next);
-        scrollToTopInstant();
+        window.location.reload();
       }
     };
     window.addEventListener('popstate', handlePop);
@@ -43,7 +42,13 @@ const AppRouter: React.FC = () => {
 
   const navigatePortal = (next: AppPortal) => {
     const path = getPortalPath(next);
-    window.history.pushState({}, '', path);
+    if (next !== portalRef.current) {
+      window.location.assign(path);
+      return;
+    }
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
     setPortal(next);
     scrollToTopInstant();
   };

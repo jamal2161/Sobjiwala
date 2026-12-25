@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
+  ACTIVE_PORTAL,
   BOOTSTRAPPED_ADMIN_EMAIL,
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_URL,
@@ -51,7 +52,7 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const PENDING_OAUTH_ROLE_KEY = 'sobjiwala_pending_oauth_role';
+const PENDING_OAUTH_ROLE_KEY = `sobjiwala_pending_oauth_role_${ACTIVE_PORTAL}`;
 const AVATAR_STORAGE_PREFIX = 'sobjiwala_avatar_v1_';
 
 function readLocalAvatar(userId: string): string {
@@ -366,7 +367,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   useEffect(() => {
-    captureReferralCodeFromUrl();
+    if (ACTIVE_PORTAL === 'customer') {
+      captureReferralCodeFromUrl();
+    }
     let mounted = true;
 
     const verifyAndApplySession = async (currentUser: SupabaseUser | null) => {
@@ -394,7 +397,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const actualRole = await resolveRole(currentUser);
           if (actualRole !== pendingRole) {
-            await supabase.auth.signOut();
+            await supabase.auth.signOut({ scope: 'local' });
             if (!mounted) return;
             setUser(null);
             setProfile(null);
@@ -403,7 +406,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
           await loadOrCreateProfile(currentUser);
-          if (pendingRole === 'customer') {
+          if (pendingRole === 'customer' && ACTIVE_PORTAL === 'customer') {
             void syncReferralAndDevice();
           }
           if (mounted) setUser(currentUser);
@@ -415,15 +418,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       await loadOrCreateProfile(currentUser);
-      const pendingRef = getPendingReferralCode();
-      if (pendingRef) {
-        void syncReferralAndDevice(pendingRef);
-      } else {
-        const deviceId = getOrCreateDeviceId();
-        if (deviceId) {
-          void Promise.resolve(
-            supabase.rpc('save_device_fingerprint', { p_device_id: deviceId })
-          ).catch(() => {});
+      if (ACTIVE_PORTAL === 'customer') {
+        const pendingRef = getPendingReferralCode();
+        if (pendingRef) {
+          void syncReferralAndDevice(pendingRef);
+        } else {
+          const deviceId = getOrCreateDeviceId();
+          if (deviceId) {
+            void Promise.resolve(
+              supabase.rpc('save_device_fingerprint', { p_device_id: deviceId })
+            ).catch(() => {});
+          }
         }
       }
       if (mounted) {
@@ -533,7 +538,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (authResult.data.user) {
         const role = await resolveRole(authResult.data.user);
         if (role !== 'customer') {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: 'local' });
           setUser(null);
           setProfile(null);
           throw new Error(getRoleMismatchMessage('customer', role));
@@ -575,7 +580,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (authResult.data.user) {
         const role = await resolveRole(authResult.data.user);
         if (role !== 'rider') {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: 'local' });
           setUser(null);
           setProfile(null);
           throw new Error(getRoleMismatchMessage('rider', role));
@@ -665,7 +670,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (data.user) {
         const role = await resolveRole(data.user);
         if (role !== 'customer') {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: 'local' });
           setUser(null);
           setProfile(null);
           throw new Error(getRoleMismatchMessage('customer', role));
@@ -698,7 +703,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (data.user) {
         const role = await resolveRole(data.user);
         if (role !== 'admin') {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: 'local' });
           setUser(null);
           setProfile(null);
           throw new Error(getRoleMismatchMessage('admin', role));
@@ -739,7 +744,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: 'local' });
     setUser(null);
     setProfile(null);
   };
