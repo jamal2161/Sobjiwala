@@ -43,6 +43,8 @@ function detectStandaloneLaunchPortal(): AppPortal | null {
       sessionStorage.setItem(LAUNCH_PORTAL_KEY, 'rider');
       return 'rider';
     }
+    sessionStorage.setItem(LAUNCH_PORTAL_KEY, 'customer');
+    return 'customer';
   } catch {
     // Ignore storage errors
   }
@@ -65,9 +67,8 @@ export function usePWAInstall(portal: AppPortal = 'customer') {
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
 
-    const launchPortal = detectStandaloneLaunchPortal();
-
     if (isStandalone) {
+      const launchPortal = detectStandaloneLaunchPortal();
       if (launchPortal) {
         setIsInstalled(launchPortal === portal);
         setInWrongStandalone(launchPortal !== portal);

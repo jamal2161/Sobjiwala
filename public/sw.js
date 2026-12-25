@@ -119,6 +119,28 @@ self.addEventListener('fetch', (event) => {
   const isFont =
     url.hostname === 'fonts.googleapis.com' ||
     url.hostname === 'fonts.gstatic.com';
+  const isScriptOrStyle =
+    request.destination === 'script' ||
+    request.destination === 'style' ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.mjs') ||
+    url.pathname.endsWith('.css');
+
+  // Network-first with cache fallback for same-origin JS & CSS so updates take effect immediately
+  if (isSameOrigin && isScriptOrStyle) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
 
   if (isSameOrigin || isFont) {
     event.respondWith(
