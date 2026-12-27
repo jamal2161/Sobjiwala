@@ -21,6 +21,8 @@ import {
   type FeedbackItem,
   type Order,
   type OrderItem,
+  type OrderMessage,
+  type OrderMessageSenderRole,
   type PoliciesConfig,
   type PolicyKey,
   type Product,
@@ -703,6 +705,138 @@ export function buildCustomerIntroPayload(config: CustomerIntroConfig) {
     updated_at: nowIso,
   };
 }
+
+export function mapOrderMessageRow(row: Record<string, unknown>): OrderMessage {
+  const role: OrderMessageSenderRole =
+    row.sender_role === 'rider' ? 'rider' : 'customer';
+  return {
+    id: String(row.id ?? ''),
+    orderId: String(row.order_id ?? ''),
+    senderId: String(row.sender_id ?? ''),
+    senderRole: role,
+    senderName: String(row.sender_name ?? ''),
+    message: String(row.message ?? ''),
+    createdAt: (row.created_at as string | null) ?? null,
+  };
+}
+
+export const SUPABASE_ORDER_MESSAGES_SQL = `-- Order-Scoped Customer <-> Rider Chat Migration SQL
+create table if not exists public.order_messages (
+  id text primary key default gen_random_uuid()::text,
+  order_id text not null references public.orders(id) on delete cascade,
+  sender_id uuid not null references auth.users(id) on delete cascade,
+  sender_role text not null check (sender_role in ('customer', 'rider')),
+  sender_name text not null default '' check (char_length(sender_name) <= 100),
+  message text not null check (char_length(btrim(message)) >= 1 and char_length(message) <= 600),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_order_messages_order_created
+  on public.order_messages (order_id, created_at asc);
+
+create index if not exists idx_order_messages_sender_created
+  on public.order_messages (sender_id, created_at desc);
+
+create or replace function public.validate_order_message_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  o record;
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+  if new.sender_id is distinct from auth.uid() then
+    raise exception 'Permission denied: sender_id mismatch';
+  end if;
+  select id, user_id, rider_id, status into o from public.orders where id = new.order_id;
+  if not found then
+    raise exception 'Order not found';
+  end if;
+  if o.rider_id is null then
+    raise exception 'No rider is assigned to this order yet';
+  end if;
+  if o.status not in ('accepted', 'on_the_way') then
+    raise exception 'Chat is closed for this order status (%)', o.status;
+  end if;
+  if auth.uid() = o.user_id then
+    new.sender_role := 'customer';
+  elsif auth.uid() = o.rider_id then
+    new.sender_role := 'rider';
+  else
+    raise exception 'Permission denied: only the customer and currently assigned rider can message';
+  end if;
+  new.message := btrim(new.message);
+  if char_length(new.message) < 1 then
+    raise exception 'Message cannot be empty';
+  end if;
+  new.sender_name := left(coalesce(btrim(new.sender_name), ''), 100);
+  new.created_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_validate_order_message_insert on public.order_messages;
+create trigger trg_validate_order_message_insert
+  before insert on public.order_messages
+  for each row execute procedure public.validate_order_message_insert();
+
+alter table public.order_messages enable row level security;
+
+drop policy if exists "order_messages_select_participants" on public.order_messages;
+create policy "order_messages_select_participants" on public.order_messages
+  for select to authenticated
+  using (
+    public.is_admin()
+    or exists (
+      select 1 from public.orders o
+      where o.id = order_messages.order_id
+        and o.rider_id is not null
+        and (
+          (o.rider_id = auth.uid() and o.status in ('accepted', 'on_the_way'))
+          or (o.user_id = auth.uid())
+        )
+    )
+  );
+
+drop policy if exists "order_messages_insert_active" on public.order_messages;
+create policy "order_messages_insert_active" on public.order_messages
+  for insert to authenticated
+  with check (
+    sender_id = auth.uid()
+    and exists (
+      select 1 from public.orders o
+      where o.id = order_messages.order_id
+        and o.rider_id is not null
+        and o.status in ('accepted', 'on_the_way')
+        and (
+          (o.user_id = auth.uid() and order_messages.sender_role = 'customer')
+          or (o.rider_id = auth.uid() and order_messages.sender_role = 'rider')
+        )
+    )
+  );
+
+drop policy if exists "order_messages_delete_admin" on public.order_messages;
+create policy "order_messages_delete_admin" on public.order_messages
+  for delete to authenticated
+  using (public.is_admin());
+
+grant usage on schema public to authenticated, service_role;
+grant select, insert, delete on table public.order_messages to authenticated, service_role;
+grant execute on function public.is_admin() to authenticated, anon, service_role;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'order_messages'
+  ) then
+    alter publication supabase_realtime add table public.order_messages;
+  end if;
+end $$;`;
 
 export const SUPABASE_RIDER_CASH_SQL = `create table if not exists public.rider_cash_handovers (
   id text primary key default gen_random_uuid()::text,

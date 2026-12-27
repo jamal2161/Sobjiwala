@@ -11,6 +11,7 @@ import {
   XCircle,
   Lock,
   Star,
+  MessageSquareText,
   MessageSquareWarning,
   ArrowLeft,
   ChevronDown,
@@ -315,39 +316,74 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
                 </div>
               )}
 
-              {/* Assigned Rider Info */}
-              {order.riderName && (order.status === 'accepted' || order.status === 'on_the_way') && (
-                <div className="p-3.5 rounded-2xl bg-[#E8F5E9] border border-[#128C7E]/25 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-sm text-[#075E54]">
+              {/* Assigned Rider Info (Call + Order-Scoped Chat ONLY when rider is assigned & active) */}
+              {order.riderId && order.riderName && (order.status === 'accepted' || order.status === 'on_the_way') && (
+                <div className="p-3.5 rounded-2xl bg-[#E8F5E9] border border-[#128C7E]/25 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 text-sm text-[#075E54] min-w-0">
                     <Truck className="w-5 h-5 shrink-0" />
-                    <div>
-                      <p className="font-bold">{tr('ডেলিভারি রাইডার', 'Delivery Rider')}: {order.riderName}</p>
+                    <div className="min-w-0">
+                      <p className="font-bold truncate">{tr('ডেলিভারি রাইডার', 'Delivery Rider')}: {order.riderName}</p>
                       {order.riderPhone && (
                         <p className="text-xs tabular-nums">{order.riderPhone}</p>
                       )}
                     </div>
                   </div>
-                  {order.riderPhone && (
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
                         setCallTarget({
                           name: order.riderName || tr('রাইডার', 'Rider'),
                           roleLabel: tr('ডেলিভারি রাইডার', 'Delivery Rider'),
-                          phone: order.riderPhone!,
-                          whatsapp: order.riderPhone!,
+                          phone: order.riderPhone || '',
+                          whatsapp: order.riderPhone || '',
                           message: tr(
                             `আসসালামু আলাইকুম ${order.riderName || ''}, আমার অর্ডার ${order.orderNumber} নিয়ে কথা বলতে চাই।`,
                             `Assalamu Alaikum ${order.riderName || ''}, I would like to talk about order ${order.orderNumber}.`
                           ),
+                          orderChat: {
+                            orderId: order.id,
+                            orderNumber: order.orderNumber,
+                            currentRole: 'customer',
+                            counterpartName: order.riderName || tr('রাইডার', 'Rider'),
+                            canSend: order.status === 'accepted' || order.status === 'on_the_way',
+                            initialTab: 'call',
+                          },
                         })
                       }
-                      className="min-h-[40px] px-3.5 rounded-xl bg-white hover:bg-slate-50 text-[#075E54] font-bold text-xs flex items-center gap-1.5 border border-[#128C7E]/20 shrink-0"
+                      className="min-h-[40px] px-3 rounded-xl bg-white hover:bg-slate-50 text-[#075E54] font-bold text-xs flex items-center gap-1.5 border border-[#128C7E]/20"
                     >
                       <Phone className="w-4 h-4" />
                       {tr('কল', 'Call')}
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCallTarget({
+                          name: order.riderName || tr('রাইডার', 'Rider'),
+                          roleLabel: tr('ডেলিভারি রাইডার', 'Delivery Rider'),
+                          phone: order.riderPhone || '',
+                          whatsapp: order.riderPhone || '',
+                          message: tr(
+                            `আসসালামু আলাইকুম ${order.riderName || ''}, আমার অর্ডার ${order.orderNumber} নিয়ে কথা বলতে চাই।`,
+                            `Assalamu Alaikum ${order.riderName || ''}, I would like to talk about order ${order.orderNumber}.`
+                          ),
+                          orderChat: {
+                            orderId: order.id,
+                            orderNumber: order.orderNumber,
+                            currentRole: 'customer',
+                            counterpartName: order.riderName || tr('রাইডার', 'Rider'),
+                            canSend: order.status === 'accepted' || order.status === 'on_the_way',
+                            initialTab: 'chat',
+                          },
+                        })
+                      }
+                      className="min-h-[40px] px-3 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm"
+                    >
+                      <MessageSquareText className="w-4 h-4" />
+                      {tr('চ্যাট', 'Chat')}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -570,7 +606,13 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
           </div>,
           document.body
         )}
-      {callTarget && <CallOptionsModal target={callTarget} onClose={() => setCallTarget(null)} />}
+      {callTarget && (
+        <CallOptionsModal
+          target={callTarget}
+          onClose={() => setCallTarget(null)}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 };

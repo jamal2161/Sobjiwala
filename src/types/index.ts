@@ -756,4 +756,16 @@ export const DEFAULT_CUSTOMER_INTRO: CustomerIntroConfig = {
   updatedAt: null,
 };
 
+export type OrderMessageSenderRole = 'customer' | 'rider';
+
+export interface OrderMessage {
+  id: string;
+  orderId: string;
+  senderId: string;
+  senderRole: OrderMessageSenderRole;
+  senderName: string;
+  message: string;
+  createdAt?: string | null;
+}
+
 

@@ -4,6 +4,7 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
+  MessageSquareText,
   PackageCheck,
   Phone,
   RefreshCw,
@@ -17,6 +18,8 @@ import {
   ChevronLeft,
   ChevronRight,
   User,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
@@ -30,8 +33,14 @@ import {
 import {
   buildWhatsAppLink,
   isSameDay,
-  playNewOrderAlertSound,
 } from '../../utils/bengali';
+import {
+  startAlarmSound,
+  stopAlarmSound,
+} from '../../lib/alarmAudio';
+import { useAlarmSettings } from '../../hooks/useAlarmSettings';
+import { AlarmAudioBanner } from '../AlarmAudioBanner';
+import { ActiveOrderAlarmOverlay } from '../ActiveOrderAlarmOverlay';
 import {
   isPermissionDeniedError,
   isSchemaMissingError,
@@ -47,6 +56,7 @@ import { LocationMap } from '../LocationMap';
 import { Toast, type ToastMessage, type ToastTone } from '../Toast';
 import { LogoutConfirmModal } from '../LogoutConfirmModal';
 import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
+import { OrderCallProvider } from '../../context/OrderCallContext';
 import { RiderProfileView } from './RiderProfileView';
 
 type RiderFilter = 'accepted' | 'on_the_way' | 'delivered' | 'cancelled';
@@ -117,6 +127,65 @@ export const RiderApp: React.FC = () => {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const knownAssignedRef = useRef<Set<string> | null>(null);
+  const { alarmSettings } = useAlarmSettings(Boolean(authReady && uid));
+  const alarmSettingsRef = useRef(alarmSettings);
+  alarmSettingsRef.current = alarmSettings;
+
+  // Rider can ONLY temporarily mute alerts locally (cannot change or upload tones)
+  const [riderTempMuted, setRiderTempMuted] = useState(false);
+  const riderTempMutedRef = useRef(riderTempMuted);
+  riderTempMutedRef.current = riderTempMuted;
+  const [riderAlarmQueue, setRiderAlarmQueue] = useState<Order[]>([]);
+
+  const enqueueRiderAssignmentAlarm = (incomingOrders: Order[]) => {
+    if (incomingOrders.length === 0) return;
+    setRiderAlarmQueue((prev) => {
+      const existing = new Set(prev.map((o) => o.id));
+      const added = incomingOrders.filter((o) => !existing.has(o.id));
+      return added.length > 0 ? [...added, ...prev] : prev;
+    });
+    const cfg = alarmSettingsRef.current;
+    if (cfg.riderAlarmEnabled && !riderTempMutedRef.current) {
+      void startAlarmSound({
+        toneId: cfg.riderAlarmToneId,
+        volume: cfg.riderAlarmVolume,
+        loop: cfg.riderAlarmLoop,
+      });
+    }
+  };
+
+  const handleMuteRiderAlarm = () => {
+    stopAlarmSound();
+    setRiderAlarmQueue([]);
+  };
+
+  const handleAcceptAlarmDelivery = (order: Order) => {
+    stopAlarmSound();
+    setRiderAlarmQueue((prev) => prev.filter((o) => o.id !== order.id));
+    setView('home');
+    switchFilter('accepted');
+    setDetailMapOpen(false);
+    setDetailOrderId(order.id);
+    showToast(
+      tr(
+        `অর্ডার ${order.orderNumber} গ্রহণ করা হয়েছে — ডেলিভারির তথ্য দেখুন।`,
+        `Delivery ${order.orderNumber} accepted — review details below.`
+      ),
+      'success'
+    );
+  };
+
+  useEffect(() => {
+    if (!alarmSettings.riderAlarmEnabled || riderTempMuted) {
+      stopAlarmSound();
+    }
+  }, [alarmSettings.riderAlarmEnabled, riderTempMuted]);
+
+  useEffect(() => {
+    return () => {
+      stopAlarmSound();
+    };
+  }, []);
 
   const detailOrder = useMemo(
     () => (detailOrderId ? orders.find((o) => o.id === detailOrderId) ?? null : null),
@@ -368,14 +437,17 @@ export const RiderApp: React.FC = () => {
           (o) => o.status === 'accepted' && !knownAssignedRef.current!.has(o.id)
         );
         if (brandNew.length > 0) {
-          playNewOrderAlertSound();
-          showToast(
-            tr(
-              `নতুন ডেলিভারি অ্যাসাইন হয়েছে! (${brandNew[0].orderNumber})`,
-              `New delivery assigned! (${brandNew[0].orderNumber})`
-            ),
-            'info'
+          enqueueRiderAssignmentAlarm(brandNew);
+          const msg = tr(
+            `নতুন ডেলিভারি অ্যাসাইন হয়েছে! (${brandNew[0].orderNumber})`,
+            `New delivery assigned! (${brandNew[0].orderNumber})`
           );
+          showToast(msg, 'info');
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification(tr('সবজিওয়ালা রাইডার — নতুন ডেলিভারি!', 'Sobjiwala Rider — New Delivery!'), {
+              body: msg,
+            });
+          }
         }
       }
 
@@ -424,7 +496,33 @@ export const RiderApp: React.FC = () => {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'orders', filter: `rider_id=eq.${uid}` },
-        () => {
+        (payload) => {
+          const raw = payload.new as Record<string, unknown> | undefined;
+          if (raw && raw.id && (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE')) {
+            const incoming = mapOrderRow(raw);
+            if (
+              incoming.status === 'accepted' &&
+              knownAssignedRef.current !== null &&
+              !knownAssignedRef.current.has(incoming.id)
+            ) {
+              const nextSet = new Set(knownAssignedRef.current);
+              nextSet.add(incoming.id);
+              knownAssignedRef.current = nextSet;
+              setOrders((prev) => [incoming, ...prev.filter((o) => o.id !== incoming.id)]);
+              enqueueRiderAssignmentAlarm([incoming]);
+              const msg = tr(
+                `নতুন ডেলিভারি অ্যাসাইন হয়েছে! (${incoming.orderNumber})`,
+                `New delivery assigned! (${incoming.orderNumber})`
+              );
+              showToast(msg, 'info');
+              if ('Notification' in window && Notification.permission === 'granted') {
+                new Notification(tr('সবজিওয়ালা রাইডার — নতুন ডেলিভারি!', 'Sobjiwala Rider — New Delivery!'), {
+                  body: msg,
+                });
+              }
+              return;
+            }
+          }
           loadOrders(true);
         }
       )
@@ -651,7 +749,8 @@ export const RiderApp: React.FC = () => {
     });
 
   return (
-    <div className="min-h-screen bg-[#F6F8F7] flex flex-col">
+    <OrderCallProvider role="rider" onToast={showToast}>
+      <div className="min-h-screen bg-[#F6F8F7] flex flex-col">
       {/* Rider Header */}
       <header className="sticky top-0 z-30 bg-[#075E54] text-white px-3 sm:px-4 h-16 flex items-center justify-between gap-2 shadow-sm">
         <div className="flex items-center gap-2 min-w-0">
@@ -676,6 +775,35 @@ export const RiderApp: React.FC = () => {
 
         <div className="flex items-center gap-1 shrink-0">
           <LanguageToggle variant="header" className="mr-0.5" />
+          <button
+            type="button"
+            onClick={() => {
+              const next = !riderTempMuted;
+              setRiderTempMuted(next);
+              if (next) stopAlarmSound();
+              showToast(
+                next
+                  ? tr('রাইডার অ্যালার্ম সাময়িক মিউট করা হয়েছে।', 'Rider alarm temporarily muted.')
+                  : tr('রাইডার অ্যালার্ম আবার চালু হয়েছে।', 'Rider alarm unmuted.'),
+                'info'
+              );
+            }}
+            aria-label={
+              riderTempMuted
+                ? tr('অ্যালার্ম আনমিউট করুন', 'Unmute alarm')
+                : tr('অ্যালার্ম সাময়িক মিউট করুন', 'Mute alarm temporarily')
+            }
+            title={
+              riderTempMuted
+                ? tr('অ্যালার্ম আনমিউট করুন', 'Unmute alarm')
+                : tr('অ্যালার্ম সাময়িক মিউট করুন', 'Mute alarm temporarily')
+            }
+            className={`min-w-[38px] sm:min-w-[42px] min-h-[38px] sm:min-h-[42px] rounded-xl flex items-center justify-center transition-colors ${
+              riderTempMuted ? 'bg-amber-500/90 text-white' : 'hover:bg-white/10'
+            }`}
+          >
+            {riderTempMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+          </button>
           <button
             type="button"
             onClick={handleCallShop}
@@ -727,6 +855,13 @@ export const RiderApp: React.FC = () => {
       </header>
 
       <main className="flex-1 w-full max-w-3xl mx-auto px-4 py-5 space-y-5 pb-16">
+        <AlarmAudioBanner
+          enabled={alarmSettings.riderAlarmEnabled && !riderTempMuted}
+          toneId={alarmSettings.riderAlarmToneId}
+          volume={alarmSettings.riderAlarmVolume}
+          roleLabelBn="নতুন ডেলিভারি রিকোয়েস্ট"
+          roleLabelEn="a new delivery request"
+        />
         {view === 'profile' ? (
           <RiderProfileView
             settings={settings}
@@ -1157,7 +1292,7 @@ export const RiderApp: React.FC = () => {
                                     </p>
                                   </div>
 
-                                  <div className="grid grid-cols-2 gap-2">
+                                  <div className="grid grid-cols-3 gap-2">
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1170,12 +1305,51 @@ export const RiderApp: React.FC = () => {
                                             `আসসালামু আলাইকুম ${order.customerName}, আমি সবজিওয়ালার ডেলিভারি রাইডার (${profile?.name || ''})। আপনার অর্ডার ${order.orderNumber} নিয়ে আসছি।`,
                                             `Assalamu Alaikum ${order.customerName}, I am your Sobjiwala delivery rider (${profile?.name || ''}). I am coming with order ${order.orderNumber}.`
                                           ),
+                                          orderChat: {
+                                            orderId: order.id,
+                                            orderNumber: order.orderNumber,
+                                            currentRole: 'rider',
+                                            counterpartName: order.customerName,
+                                            canSend:
+                                              order.status === 'accepted' ||
+                                              order.status === 'on_the_way',
+                                            initialTab: 'call',
+                                          },
                                         })
                                       }
-                                      className="min-h-[46px] rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#111B21] font-bold text-sm flex items-center justify-center gap-1.5"
+                                      className="min-h-[46px] rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#111B21] font-bold text-xs flex items-center justify-center gap-1"
                                     >
                                       <Phone className="w-4 h-4 text-[#075E54]" />
-                                      {tr('কল করুন', 'Call')}
+                                      {tr('কল', 'Call')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCallTarget({
+                                          name: order.customerName,
+                                          roleLabel: tr('কাস্টমার', 'Customer'),
+                                          phone: order.customerPhone,
+                                          whatsapp: order.customerPhone,
+                                          message: tr(
+                                            `আসসালামু আলাইকুম ${order.customerName}, আমি সবজিওয়ালার ডেলিভারি রাইডার (${profile?.name || ''})। আপনার অর্ডার ${order.orderNumber} নিয়ে আসছি।`,
+                                            `Assalamu Alaikum ${order.customerName}, I am your Sobjiwala delivery rider (${profile?.name || ''}). I am coming with order ${order.orderNumber}.`
+                                          ),
+                                          orderChat: {
+                                            orderId: order.id,
+                                            orderNumber: order.orderNumber,
+                                            currentRole: 'rider',
+                                            counterpartName: order.customerName,
+                                            canSend:
+                                              order.status === 'accepted' ||
+                                              order.status === 'on_the_way',
+                                            initialTab: 'chat',
+                                          },
+                                        })
+                                      }
+                                      className="min-h-[46px] rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm"
+                                    >
+                                      <MessageSquareText className="w-4 h-4" />
+                                      {tr('চ্যাট', 'Chat')}
                                     </button>
                                     <a
                                       href={buildWhatsAppLink(
@@ -1187,10 +1361,10 @@ export const RiderApp: React.FC = () => {
                                       )}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="min-h-[46px] rounded-xl bg-[#E8F5E9] text-[#075E54] font-bold text-sm flex items-center justify-center gap-1.5"
+                                      className="min-h-[46px] rounded-xl bg-[#E8F5E9] text-[#075E54] font-bold text-xs flex items-center justify-center gap-1"
                                     >
                                       <MessageCircle className="w-4 h-4" />
-                                      {tr('হোয়াটসঅ্যাপ', 'WhatsApp')}
+                                      {tr('হোয়াটসঅ্যাপ', 'WA')}
                                     </a>
                                   </div>
                                 </div>
@@ -1498,42 +1672,86 @@ export const RiderApp: React.FC = () => {
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCallTarget({
-                          name: detailOrder.customerName,
-                          roleLabel: tr('কাস্টমার', 'Customer'),
-                          phone: detailOrder.customerPhone,
-                          whatsapp: detailOrder.customerPhone,
-                          message: tr(
+                  {detailOrder.status === 'accepted' || detailOrder.status === 'on_the_way' ? (
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCallTarget({
+                            name: detailOrder.customerName,
+                            roleLabel: tr('কাস্টমার', 'Customer'),
+                            phone: detailOrder.customerPhone,
+                            whatsapp: detailOrder.customerPhone,
+                            message: tr(
+                              `আসসালামু আলাইকুম ${detailOrder.customerName}, আপনার অর্ডার ${detailOrder.orderNumber} সম্পর্কে কথা বলতে চাই।`,
+                              `Assalamu Alaikum ${detailOrder.customerName}, calling regarding order ${detailOrder.orderNumber}.`
+                            ),
+                            orderChat: {
+                              orderId: detailOrder.id,
+                              orderNumber: detailOrder.orderNumber,
+                              currentRole: 'rider',
+                              counterpartName: detailOrder.customerName,
+                              canSend: true,
+                              initialTab: 'call',
+                            },
+                          })
+                        }
+                        className="min-h-[42px] rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#111B21] font-bold text-xs flex items-center justify-center gap-1"
+                      >
+                        <Phone className="w-4 h-4 text-[#075E54]" />
+                        {tr('কল', 'Call')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCallTarget({
+                            name: detailOrder.customerName,
+                            roleLabel: tr('কাস্টমার', 'Customer'),
+                            phone: detailOrder.customerPhone,
+                            whatsapp: detailOrder.customerPhone,
+                            message: tr(
+                              `আসসালামু আলাইকুম ${detailOrder.customerName}, আপনার অর্ডার ${detailOrder.orderNumber} সম্পর্কে কথা বলতে চাই।`,
+                              `Assalamu Alaikum ${detailOrder.customerName}, regarding order ${detailOrder.orderNumber}.`
+                            ),
+                            orderChat: {
+                              orderId: detailOrder.id,
+                              orderNumber: detailOrder.orderNumber,
+                              currentRole: 'rider',
+                              counterpartName: detailOrder.customerName,
+                              canSend: true,
+                              initialTab: 'chat',
+                            },
+                          })
+                        }
+                        className="min-h-[42px] rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm"
+                      >
+                        <MessageSquareText className="w-4 h-4" />
+                        {tr('চ্যাট', 'Chat')}
+                      </button>
+                      <a
+                        href={buildWhatsAppLink(
+                          detailOrder.customerPhone,
+                          tr(
                             `আসসালামু আলাইকুম ${detailOrder.customerName}, আপনার অর্ডার ${detailOrder.orderNumber} সম্পর্কে কথা বলতে চাই।`,
-                            `Assalamu Alaikum ${detailOrder.customerName}, calling regarding order ${detailOrder.orderNumber}.`
-                          ),
-                        })
-                      }
-                      className="min-h-[42px] rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#111B21] font-bold text-xs flex items-center justify-center gap-1.5"
-                    >
-                      <Phone className="w-4 h-4 text-[#075E54]" />
-                      {tr('কল করুন', 'Call')}
-                    </button>
-                    <a
-                      href={buildWhatsAppLink(
-                        detailOrder.customerPhone,
-                        tr(
-                          `আসসালামু আলাইকুম ${detailOrder.customerName}, আপনার অর্ডার ${detailOrder.orderNumber} সম্পর্কে কথা বলতে চাই।`,
-                          `Assalamu Alaikum ${detailOrder.customerName}, regarding order ${detailOrder.orderNumber}.`
-                        )
+                            `Assalamu Alaikum ${detailOrder.customerName}, regarding order ${detailOrder.orderNumber}.`
+                          )
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[42px] rounded-xl bg-[#E8F5E9] text-[#075E54] font-bold text-xs flex items-center justify-center gap-1"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        {tr('হোয়াটসঅ্যাপ', 'WA')}
+                      </a>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#54656F] bg-white/80 border border-slate-200 rounded-xl px-3 py-2 text-center font-medium">
+                      {tr(
+                        'অর্ডার শেষ বা বাতিল হওয়ায় কাস্টমারের সাথে কল ও চ্যাট বন্ধ রাখা হয়েছে।',
+                        'Calling and chat are closed because this order is completed or cancelled.'
                       )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[42px] rounded-xl bg-[#E8F5E9] text-[#075E54] font-bold text-xs flex items-center justify-center gap-1.5"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      {tr('হোয়াটসঅ্যাপ', 'WhatsApp')}
-                    </a>
-                  </div>
+                    </p>
+                  )}
                 </div>
 
                 {/* Map Toggle */}
@@ -1605,7 +1823,24 @@ export const RiderApp: React.FC = () => {
           onClose={() => setShowLogoutConfirm(false)}
         />
       )}
-      {callTarget && <CallOptionsModal target={callTarget} onClose={() => setCallTarget(null)} />}
-    </div>
+      {callTarget && (
+        <CallOptionsModal
+          target={callTarget}
+          onClose={() => setCallTarget(null)}
+          onToast={showToast}
+        />
+      )}
+      {riderAlarmQueue.length > 0 && (
+        <ActiveOrderAlarmOverlay
+          mode="rider"
+          order={riderAlarmQueue[0]}
+          extraCount={riderAlarmQueue.length - 1}
+          toneId={alarmSettings.riderAlarmToneId}
+          onPrimaryAction={handleAcceptAlarmDelivery}
+          onMute={handleMuteRiderAlarm}
+        />
+      )}
+      </div>
+    </OrderCallProvider>
   );
 };

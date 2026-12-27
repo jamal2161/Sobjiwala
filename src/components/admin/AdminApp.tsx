@@ -43,8 +43,16 @@ import {
 import {
   isSameDay,
   parseDateValue,
-  playNewOrderAlertSound,
 } from '../../utils/bengali';
+import {
+  playAlarmTonePreview,
+  startAlarmSound,
+  stopAlarmSound,
+  unlockAlarmAudio,
+} from '../../lib/alarmAudio';
+import { useAlarmSettings } from '../../hooks/useAlarmSettings';
+import { AlarmAudioBanner } from '../AlarmAudioBanner';
+import { ActiveOrderAlarmOverlay } from '../ActiveOrderAlarmOverlay';
 import {
   formatDisplayEmail,
   isPermissionDeniedError,
@@ -119,6 +127,108 @@ export const AdminApp: React.FC = () => {
   const knownFeedbackIdsRef = useRef<Set<string> | null>(null);
   const knownPendingCashIdsRef = useRef<Set<string> | null>(null);
   const customerEmailMapRef = useRef<Record<string, string>>({});
+  const {
+    alarmSettings,
+    alarmSchemaError,
+    reloadAlarmSettings,
+    saveAlarmSettings,
+  } = useAlarmSettings(Boolean(authReady && uid));
+  const alarmSettingsRef = useRef(alarmSettings);
+  alarmSettingsRef.current = alarmSettings;
+  const productsRef = useRef<Product[]>(products);
+  productsRef.current = products;
+
+  const [alarmQueue, setAlarmQueue] = useState<Order[]>([]);
+  const [confirmingAlarmOrder, setConfirmingAlarmOrder] = useState(false);
+
+  const enqueueShopOrderAlarm = (incomingOrders: Order[]) => {
+    if (incomingOrders.length === 0) return;
+    setAlarmQueue((prev) => {
+      const existing = new Set(prev.map((o) => o.id));
+      const added = incomingOrders.filter((o) => !existing.has(o.id));
+      return added.length > 0 ? [...added, ...prev] : prev;
+    });
+    const cfg = alarmSettingsRef.current;
+    if (cfg.shopAlarmEnabled) {
+      void startAlarmSound({
+        toneId: cfg.shopAlarmToneId,
+        volume: cfg.shopAlarmVolume,
+        loop: cfg.shopAlarmLoop,
+      });
+    }
+  };
+
+  const triggerShopSoftChime = () => {
+    const cfg = alarmSettingsRef.current;
+    if (!cfg.shopAlarmEnabled) return;
+    void playAlarmTonePreview(cfg.shopAlarmToneId, cfg.shopAlarmVolume);
+  };
+
+  const handleMuteShopAlarm = () => {
+    stopAlarmSound();
+    setAlarmQueue([]);
+  };
+
+  const handleConfirmAlarmOrder = async (order: Order) => {
+    stopAlarmSound();
+    setConfirmingAlarmOrder(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const { error: orderErr } = await supabase
+        .from('orders')
+        .update({
+          status: 'accepted',
+          accepted_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', order.id);
+      if (orderErr) throw orderErr;
+
+      // Keep stock decrement consistent with AdminOrdersView.handleAcceptOrder
+      const productMap = new Map<string, Product>();
+      productsRef.current.forEach((p) => productMap.set(p.id, p));
+      for (const item of order.items) {
+        const prod = productMap.get(item.productId);
+        if (prod && prod.stockQty >= 0) {
+          const nextStock = Math.max(0, Number((prod.stockQty - item.qty).toFixed(2)));
+          await supabase
+            .from('products')
+            .update({
+              stock_qty: nextStock,
+              is_available: nextStock > 0 ? prod.isAvailable : false,
+              updated_at: nowIso,
+            })
+            .eq('id', prod.id);
+        }
+      }
+
+      setAlarmQueue((prev) => prev.filter((o) => o.id !== order.id));
+      showToast(
+        tr(`অর্ডার ${order.orderNumber} কনফার্ম করা হয়েছে!`, `Order ${order.orderNumber} confirmed!`),
+        'success'
+      );
+      openOrdersWithFilter('accepted');
+    } catch (error) {
+      showToast(
+        (error as Error)?.message || tr('অর্ডার কনফার্ম করা যায়নি।', 'Could not confirm order.'),
+        'error'
+      );
+    } finally {
+      setConfirmingAlarmOrder(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!alarmSettings.shopAlarmEnabled) {
+      stopAlarmSound();
+    }
+  }, [alarmSettings.shopAlarmEnabled]);
+
+  useEffect(() => {
+    return () => {
+      stopAlarmSound();
+    };
+  }, []);
 
   const showToast = (text: string, tone: ToastTone = 'success') => {
     setToast({ id: Date.now(), text, tone });
@@ -277,7 +387,7 @@ export const AdminApp: React.FC = () => {
           (o) => o.status === 'pending' && !knownPendingIdsRef.current!.has(o.id)
         );
         if (brandNew.length > 0) {
-          playNewOrderAlertSound();
+          enqueueShopOrderAlarm(brandNew);
           const msg = tr(
             `নতুন অর্ডার এসেছে! (${brandNew[0].orderNumber} — ${taka(brandNew[0].total)})`,
             `New order received! (${brandNew[0].orderNumber} — ${taka(brandNew[0].total)})`
@@ -335,7 +445,7 @@ export const AdminApp: React.FC = () => {
         const brandNew = list.filter((f) => !knownFeedbackIdsRef.current!.has(f.id));
         if (brandNew.length > 0) {
           const latest = brandNew[0];
-          playNewOrderAlertSound();
+          triggerShopSoftChime();
           const msg =
             latest.type === 'complaint'
               ? tr(
@@ -391,7 +501,7 @@ export const AdminApp: React.FC = () => {
           (h) => h.status === 'pending' && !knownPendingCashIdsRef.current!.has(h.id)
         );
         if (brandNew.length > 0) {
-          playNewOrderAlertSound();
+          triggerShopSoftChime();
           showToast(
             tr(
               `${brandNew[0].riderName} ${taka(brandNew[0].amount)} ক্যাশ বুঝিয়ে দিয়েছেন — গ্রহণ করুন!`,
@@ -465,7 +575,7 @@ export const AdminApp: React.FC = () => {
               const updated = new Set(seen || []);
               updated.add(incoming.id);
               knownPendingIdsRef.current = updated;
-              playNewOrderAlertSound();
+              enqueueShopOrderAlarm([incoming]);
               const msg = tr(
                 `নতুন অর্ডার এসেছে! (${incoming.orderNumber} — ${taka(incoming.total)})`,
                 `New order received! (${incoming.orderNumber} — ${taka(incoming.total)})`
@@ -573,7 +683,7 @@ export const AdminApp: React.FC = () => {
         return nowMs - d.getTime() >= thresholdMs;
       });
       if (overdue.length > 0) {
-        playNewOrderAlertSound();
+        triggerShopSoftChime();
         showToast(
           tr(
             `রিমাইন্ডার: ${num(overdue.length)}টি অর্ডার এখনও গ্রহণ করা হয়নি!`,
@@ -658,16 +768,18 @@ export const AdminApp: React.FC = () => {
   };
 
   const handleEnableNotifications = async () => {
-    playNewOrderAlertSound();
+    await unlockAlarmAudio();
+    const cfg = alarmSettingsRef.current;
+    void playAlarmTonePreview(cfg.shopAlarmToneId, cfg.shopAlarmVolume);
     if (!('Notification' in window)) {
-      showToast(tr('অ্যালার্ট সাউন্ড চালু আছে!', 'Alert sound is enabled!'), 'success');
+      showToast(tr('অ্যালার্ম সাউন্ড চালু আছে!', 'Alarm sound is enabled!'), 'success');
       return;
     }
     const perm = await Notification.requestPermission();
     if (perm === 'granted') {
-      showToast(tr('নোটিফিকেশন ও সাউন্ড অ্যালার্ট চালু হয়েছে!', 'Notifications and sound alerts enabled!'), 'success');
+      showToast(tr('নোটিফিকেশন ও অ্যালার্ম সাউন্ড চালু হয়েছে!', 'Notifications and alarm sound enabled!'), 'success');
     } else {
-      showToast(tr('ব্রাউজার নোটিফিকেশন বন্ধ, তবে সাউন্ড অ্যালার্ট চালু থাকবে।', 'Browser notifications are off, but sound alerts will still play.'), 'info');
+      showToast(tr('ব্রাউজার নোটিফিকেশন বন্ধ, তবে অ্যালার্ম সাউন্ড চালু থাকবে।', 'Browser notifications are off, but alarm sound will still play.'), 'info');
     }
   };
 
@@ -863,6 +975,14 @@ export const AdminApp: React.FC = () => {
         </aside>
 
         <main className={`flex-1 min-w-0 mx-auto px-4 sm:px-6 py-5 ${screen === 'accounts_audit' ? 'max-w-[1400px]' : 'max-w-6xl'}`}>
+        <AlarmAudioBanner
+          enabled={alarmSettings.shopAlarmEnabled}
+          toneId={alarmSettings.shopAlarmToneId}
+          volume={alarmSettings.shopAlarmVolume}
+          roleLabelBn="নতুন অর্ডার"
+          roleLabelEn="a new order"
+          className="mb-4"
+        />
         {screen === 'home' && (
           <div className="space-y-6 animate-fade-in">
             {/* Greeting + Shop Open/Closed Switch */}
@@ -1440,6 +1560,10 @@ export const AdminApp: React.FC = () => {
             mode="settings"
             settings={settings}
             orders={orders}
+            alarmSettings={alarmSettings}
+            alarmSchemaError={alarmSchemaError}
+            onRetryAlarmSchema={() => void reloadAlarmSettings()}
+            onSaveAlarmSettings={saveAlarmSettings}
             onSettingsChange={setSettings}
             onBack={() => goBackFromScreen('settings')}
             onRequestLogout={() => setShowLogoutConfirm(true)}
@@ -1470,6 +1594,18 @@ export const AdminApp: React.FC = () => {
           settings={settings}
           onClose={() => setShowShareModal(false)}
           onToast={showToast}
+        />
+      )}
+
+      {alarmQueue.length > 0 && (
+        <ActiveOrderAlarmOverlay
+          mode="shop"
+          order={alarmQueue[0]}
+          extraCount={alarmQueue.length - 1}
+          toneId={alarmSettings.shopAlarmToneId}
+          busy={confirmingAlarmOrder}
+          onPrimaryAction={(ord) => void handleConfirmAlarmOrder(ord)}
+          onMute={handleMuteShopAlarm}
         />
       )}
     </div>

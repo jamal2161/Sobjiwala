@@ -95,6 +95,7 @@ import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { PullToRefresh } from '../PullToRefresh';
 import { restoreScrollPosition, scrollToTopInstant } from '../../utils/scroll';
 import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
+import { OrderCallProvider } from '../../context/OrderCallContext';
 import { estimateProductPoints } from '../../utils/loyalty';
 import {
   calculateCartComboSummary,
@@ -1158,7 +1159,8 @@ export const CustomerApp: React.FC = () => {
   }, [tab, canSeeReferral]);
 
   return (
-    <div className="min-h-screen bg-[#F6F8F7] flex flex-col">
+    <OrderCallProvider role="customer" onToast={showToast}>
+      <div className="min-h-screen bg-[#F6F8F7] flex flex-col">
       {showSplash && settings.customerIntro?.mode !== 'off' && (
         <CustomerSplashIntro
           config={settings.customerIntro}
@@ -2499,7 +2501,8 @@ export const CustomerApp: React.FC = () => {
       })()}
 
       {/* Call Options Dialog (Phone vs WhatsApp) */}
-      {callTarget && <CallOptionsModal target={callTarget} onClose={handleGoBack} />}
-    </div>
+      {callTarget && <CallOptionsModal target={callTarget} onClose={handleGoBack} onToast={showToast} />}
+      </div>
+    </OrderCallProvider>
   );
 };

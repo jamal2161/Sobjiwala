@@ -47,13 +47,23 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { AppShareQRHub } from '../AppShareQRHub';
+import { AdminAlarmSettingsCard } from './AdminAlarmSettingsCard';
+import { getAlarmToneMeta } from '../../lib/alarmAudio';
+import {
+  DEFAULT_ALARM_SETTINGS,
+  type AppAlarmSettings,
+} from '../../hooks/useAlarmSettings';
 
-type SettingsSectionKey = 'shop' | 'delivery' | 'points' | 'riders' | 'staff' | 'apps';
+type SettingsSectionKey = 'shop' | 'alarm' | 'delivery' | 'points' | 'riders' | 'staff' | 'apps';
 
 interface AdminSettingsReportsViewProps {
   mode: 'reports' | 'settings';
   settings: ShopSettings;
   orders: Order[];
+  alarmSettings?: AppAlarmSettings;
+  alarmSchemaError?: string;
+  onRetryAlarmSchema?: () => void;
+  onSaveAlarmSettings?: (next: AppAlarmSettings) => Promise<AppAlarmSettings>;
   onSettingsChange?: (next: ShopSettings) => void;
   onBack: () => void;
   onRequestLogout?: () => void;
@@ -64,6 +74,10 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
   mode,
   settings,
   orders,
+  alarmSettings,
+  alarmSchemaError = '',
+  onRetryAlarmSchema,
+  onSaveAlarmSettings,
   onSettingsChange,
   onBack,
   onRequestLogout,
@@ -1051,6 +1065,68 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
                 </div>
               )}
             </div>
+
+            {/* 1b. Alarm & Sound Settings */}
+            {alarmSettings && onSaveAlarmSettings && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => toggleSection('alarm')}
+                  aria-expanded={openSection === 'alarm'}
+                  className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#F6F8F7] transition-colors"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-[#075E54] border border-emerald-200/70 flex items-center justify-center shrink-0">
+                      <BellRing className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#111B21] text-base">
+                        {tr('অ্যালার্ম ও সাউন্ড সেটিংস', 'Alarm & Sound Settings')}
+                      </p>
+                      <p className="text-xs text-[#54656F] truncate">
+                        {tr(
+                          `দোকান: ${
+                            alarmSettings.shopAlarmEnabled
+                              ? getAlarmToneMeta(alarmSettings.shopAlarmToneId).nameBn
+                              : 'বন্ধ'
+                          } · রাইডার: ${
+                            alarmSettings.riderAlarmEnabled
+                              ? getAlarmToneMeta(alarmSettings.riderAlarmToneId).nameBn
+                              : 'বন্ধ'
+                          }`,
+                          `Shop: ${
+                            alarmSettings.shopAlarmEnabled
+                              ? getAlarmToneMeta(alarmSettings.shopAlarmToneId).nameEn
+                              : 'Off'
+                          } · Rider: ${
+                            alarmSettings.riderAlarmEnabled
+                              ? getAlarmToneMeta(alarmSettings.riderAlarmToneId).nameEn
+                              : 'Off'
+                          }`
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronDown
+                    className={`w-5 h-5 text-[#54656F] shrink-0 transition-transform duration-200 ${
+                      openSection === 'alarm' ? 'rotate-180 text-[#075E54]' : ''
+                    }`}
+                  />
+                </button>
+
+                {openSection === 'alarm' && (
+                  <div className="px-4 sm:px-5 pb-5 pt-3 bg-[#FAFBFB] border-t border-slate-100">
+                    <AdminAlarmSettingsCard
+                      settings={alarmSettings || DEFAULT_ALARM_SETTINGS}
+                      schemaError={alarmSchemaError}
+                      onRetrySchema={() => onRetryAlarmSchema?.()}
+                      onSave={onSaveAlarmSettings}
+                      onToast={onToast}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 2. Delivery Charge & Slots */}
             <div>
