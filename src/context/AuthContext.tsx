@@ -42,6 +42,22 @@ interface AuthContextValue {
   ) => Promise<void>;
   loginAdminEmail: (email: string, password: string) => Promise<void>;
   requestPasswordReset: (emailOrPhone: string) => Promise<void>;
+  sendPhoneOtp: (
+    phone: string,
+    purpose: 'signup' | 'reset'
+  ) => Promise<{ retryAfterSeconds: number; expiresInSeconds: number }>;
+  verifySignupOtpAndRegister: (
+    name: string,
+    phone: string,
+    password: string,
+    otp: string,
+    referralCode?: string
+  ) => Promise<void>;
+  verifyResetOtpAndSetPassword: (
+    phone: string,
+    otp: string,
+    newPassword: string
+  ) => Promise<void>;
   updatePasswordAfterReset: (newPassword: string) => Promise<void>;
   dismissPasswordRecovery: () => void;
   logout: () => Promise<void>;
@@ -726,6 +742,150 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (error) throw new Error(mapSupabaseAuthError(error));
   };
 
+  const callBulkSmsOtpFunction = async (body: Record<string, unknown>) => {
+    let res: Response;
+    try {
+      res = await fetch(`${SUPABASE_URL}/functions/v1/bulksmsbd-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new Error(
+        'OTP সার্ভারে পৌঁছানো যায়নি। ইন্টারনেট সংযোগ ও Supabase Edge Function "bulksmsbd-otp" চেক করুন।'
+      );
+    }
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      phone?: string;
+      error?: string;
+      message?: string;
+      code?: string;
+      retryAfterSeconds?: number;
+      expiresInSeconds?: number;
+    };
+
+    if (!res.ok || payload.error) {
+      if (res.status === 404 && payload.code === 'NOT_FOUND') {
+        throw new Error(
+          'Supabase-এ "bulksmsbd-otp" Edge Function এখনও Deploy করা হয়নি।'
+        );
+      }
+      if (res.status === 401) {
+        throw new Error(
+          'Supabase → Edge Functions → "bulksmsbd-otp" → Settings থেকে "Verify JWT" বন্ধ করুন।'
+        );
+      }
+      throw new Error(
+        String(payload.error || payload.message || 'OTP প্রক্রিয়া সম্পন্ন করা যায়নি।')
+      );
+    }
+
+    return payload;
+  };
+
+  const sendPhoneOtp = async (phoneInput: string, purpose: 'signup' | 'reset') => {
+    const digits = cleanPhoneDigits(phoneInput);
+    if (digits.length < 10 || digits.length > 13) {
+      throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন ০১৭xxxxxxxx)।');
+    }
+    const payload = await callBulkSmsOtpFunction({
+      action: 'send_otp',
+      phone: digits,
+      purpose,
+    });
+    return {
+      retryAfterSeconds: Number(payload.retryAfterSeconds || 60),
+      expiresInSeconds: Number(payload.expiresInSeconds || 300),
+    };
+  };
+
+  const verifySignupOtpAndRegister = async (
+    name: string,
+    phoneInput: string,
+    password: string,
+    otp: string,
+    referralCode?: string
+  ) => {
+    const cleanName = name.trim();
+    const digits = cleanPhoneDigits(phoneInput);
+    const cleanOtp = otp.replace(/\D/g, '');
+    const cleanRef = normalizeReferralCode(referralCode || getPendingReferralCode());
+    if (cleanRef) {
+      savePendingReferralCode(cleanRef);
+    }
+
+    if (cleanName.length < 2) throw new Error('আপনার নাম লিখুন');
+    if (digits.length < 10 || digits.length > 13) {
+      throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন ০১৭xxxxxxxx)');
+    }
+    if (password.length < 6) throw new Error('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
+    if (cleanOtp.length !== 6) throw new Error('৬ ডিজিটের সঠিক OTP কোড লিখুন');
+
+    const payload = await callBulkSmsOtpFunction({
+      action: 'verify_signup',
+      name: cleanName,
+      phone: digits,
+      password,
+      otp: cleanOtp,
+    });
+
+    const e164Phone = payload.phone || toBdE164Phone(digits);
+    validatingLoginRef.current = true;
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        phone: e164Phone,
+        password,
+      });
+      if (error) throw new Error(mapSupabaseAuthError(error));
+      if (data.user) {
+        const role = await resolveRole(data.user);
+        if (role !== 'customer') {
+          await supabase.auth.signOut({ scope: 'local' });
+          setUser(null);
+          setProfile(null);
+          throw new Error(getRoleMismatchMessage('customer', role));
+        }
+        await loadOrCreateProfile(data.user, cleanName, digits);
+        if (cleanRef) {
+          await syncReferralAndDevice(cleanRef);
+        } else {
+          void syncReferralAndDevice();
+        }
+        setUser(data.user);
+      }
+    } finally {
+      validatingLoginRef.current = false;
+    }
+  };
+
+  const verifyResetOtpAndSetPassword = async (
+    phoneInput: string,
+    otp: string,
+    newPassword: string
+  ) => {
+    const digits = cleanPhoneDigits(phoneInput);
+    const cleanOtp = otp.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 13) {
+      throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন ০১৭xxxxxxxx)');
+    }
+    if (cleanOtp.length !== 6) throw new Error('৬ ডিজিটের সঠিক OTP কোড লিখুন');
+    if (newPassword.length < 6) {
+      throw new Error('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
+    }
+
+    await callBulkSmsOtpFunction({
+      action: 'verify_reset',
+      phone: digits,
+      otp: cleanOtp,
+      newPassword,
+    });
+  };
+
   const updatePasswordAfterReset = async (newPassword: string) => {
     if (newPassword.length < 6) {
       throw new Error('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
@@ -837,6 +997,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         registerCustomerPhone,
         loginAdminEmail,
         requestPasswordReset,
+        sendPhoneOtp,
+        verifySignupOtpAndRegister,
+        verifyResetOtpAndSetPassword,
         updatePasswordAfterReset,
         dismissPasswordRecovery,
         logout,

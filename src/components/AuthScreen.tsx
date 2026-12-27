@@ -36,16 +36,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
     loginWithGoogle,
     loginCustomerPhone,
     loginRider,
-    registerCustomerPhone,
     loginAdminEmail,
     requestPasswordReset,
+    sendPhoneOtp,
+    verifySignupOtpAndRegister,
+    verifyResetOtpAndSetPassword,
     passwordRecoveryMode,
     updatePasswordAfterReset,
     dismissPasswordRecovery,
     authWarning,
     clearAuthWarning,
   } = useAuth();
-  const { tr } = useLanguage();
+  const { tr, num } = useLanguage();
 
   const portalToMode = (p: AppPortal): AuthMode =>
     p === 'admin' ? 'admin_login' : p === 'rider' ? 'rider_login' : 'customer_login';
@@ -65,6 +67,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [signupOtpStep, setSignupOtpStep] = useState(false);
+  const [resetOtpStep, setResetOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [resetPhone, setResetPhone] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const t = window.setTimeout(() => setOtpCooldown((v) => Math.max(0, v - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [otpCooldown]);
+
+  const resetOtpUi = () => {
+    setSignupOtpStep(false);
+    setResetOtpStep(false);
+    setOtpCode('');
+  };
 
   // Auto-open registration tab when user arrives via a referral link (`?ref=...`)
   useEffect(() => {
@@ -96,6 +115,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
   const switchRole = (target: AppPortal) => {
     setError('');
     setInfo('');
+    resetOtpUi();
     clearAuthWarning();
     setMode(portalToMode(target));
     onPortalChange?.(target);
@@ -120,20 +140,97 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
       } else if (effectiveMode === 'rider_login') {
         await loginRider(identifier, password);
       } else if (effectiveMode === 'customer_register') {
-        await registerCustomerPhone(name, contactPhone, password, referralCode);
+        if (!signupOtpStep) {
+          if (name.trim().length < 2) {
+            throw new Error(tr('আপনার নাম লিখুন', 'Please enter your name'));
+          }
+          if (password.length < 6) {
+            throw new Error(
+              tr('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে', 'Password must be at least 6 characters')
+            );
+          }
+          const res = await sendPhoneOtp(contactPhone, 'signup');
+          setSignupOtpStep(true);
+          setOtpCode('');
+          setOtpCooldown(res.retryAfterSeconds || 60);
+          setInfo(
+            tr(
+              `আপনার নম্বরে (${contactPhone.trim()}) ৬ ডিজিটের OTP পাঠানো হয়েছে। ৫ মিনিটের মধ্যে যাচাই করুন।`,
+              `A 6-digit OTP has been sent to ${contactPhone.trim()}. Verify within 5 minutes.`
+            )
+          );
+        } else {
+          await verifySignupOtpAndRegister(name, contactPhone, password, otpCode, referralCode);
+          resetOtpUi();
+        }
       } else if (effectiveMode === 'admin_login') {
         await loginAdminEmail(email, password);
       } else if (effectiveMode === 'reset') {
-        await requestPasswordReset(email || identifier);
-        setInfo(
-          tr(
-            'পাসওয়ার্ড রিসেটের লিংক পাঠানো হয়েছে। অনুগ্রহ করে ইমেইল ইনবক্স (বা Spam) চেক করুন।',
-            'Password reset link sent. Please check your email inbox (or Spam folder).'
-          )
-        );
+        if (portal === 'admin') {
+          await requestPasswordReset(email || identifier);
+          setInfo(
+            tr(
+              'পাসওয়ার্ড রিসেটের লিংক পাঠানো হয়েছে। অনুগ্রহ করে ইমেইল ইনবক্স (বা Spam) চেক করুন।',
+              'Password reset link sent. Please check your email inbox (or Spam folder).'
+            )
+          );
+        } else if (!resetOtpStep) {
+          const targetPhone = resetPhone || identifier;
+          const res = await sendPhoneOtp(targetPhone, 'reset');
+          setResetPhone(targetPhone);
+          setResetOtpStep(true);
+          setOtpCode('');
+          setPassword('');
+          setConfirmPassword('');
+          setOtpCooldown(res.retryAfterSeconds || 60);
+          setInfo(
+            tr(
+              `আপনার নম্বরে (${targetPhone.trim()}) ৬ ডিজিটের রিসেট OTP পাঠানো হয়েছে।`,
+              `A 6-digit reset OTP has been sent to ${targetPhone.trim()}.`
+            )
+          );
+        } else {
+          if (password !== confirmPassword) {
+            throw new Error(tr('দুইবার দেওয়া পাসওয়ার্ড মিলছে না', 'The two passwords do not match'));
+          }
+          await verifyResetOtpAndSetPassword(resetPhone, otpCode, password);
+          setIdentifier(resetPhone);
+          setPassword('');
+          setConfirmPassword('');
+          resetOtpUi();
+          setMode(portal === 'rider' ? 'rider_login' : 'customer_login');
+          setInfo(
+            tr(
+              'পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে! এখন নতুন পাসওয়ার্ড দিয়ে লগইন করুন।',
+              'Password updated successfully! Sign in with your new password.'
+            )
+          );
+        }
       }
     } catch (err) {
       setError((err as Error)?.message || tr('সমস্যা হয়েছে, আবার চেষ্টা করুন', 'Something went wrong, please try again'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendOtp = async (purpose: 'signup' | 'reset') => {
+    if (otpCooldown > 0 || busy) return;
+    setError('');
+    setInfo('');
+    setBusy(true);
+    try {
+      const targetPhone = purpose === 'signup' ? contactPhone : resetPhone;
+      const res = await sendPhoneOtp(targetPhone, purpose);
+      setOtpCooldown(res.retryAfterSeconds || 60);
+      setInfo(
+        tr(
+          `নতুন OTP কোড (${targetPhone.trim()}) নম্বরে আবার পাঠানো হয়েছে।`,
+          `A new OTP code has been resent to ${targetPhone.trim()}.`
+        )
+      );
+    } catch (err) {
+      setError((err as Error)?.message || tr('OTP পাঠানো যায়নি।', 'Could not resend OTP.'));
     } finally {
       setBusy(false);
     }
@@ -342,13 +439,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
               {effectiveMode === 'customer_login' &&
                 tr('আপনার মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে প্রবেশ করুন।', 'Enter your mobile number and password to continue.')}
               {effectiveMode === 'customer_register' &&
-                tr('শুধু নাম, মোবাইল নম্বর ও পাসওয়ার্ড দিন।', 'Just enter your name, mobile number, and password.')}
+                (signupOtpStep
+                  ? tr(
+                      'আপনার মোবাইলে আসা ৬ ডিজিটের OTP কোডটি নিচে লিখুন।',
+                      'Enter the 6-digit OTP sent to your mobile number.'
+                    )
+                  : tr(
+                      'নাম, মোবাইল নম্বর ও পাসওয়ার্ড দিন — নম্বরে OTP যাবে।',
+                      'Enter name, mobile number, and password — an OTP will be sent.'
+                    ))}
               {effectiveMode === 'rider_login' &&
                 tr('অনুমোদিত ডেলিভারি রাইডারের মোবাইল নম্বর ও পাসওয়ার্ড দিন।', 'Use your registered delivery rider mobile number and password.')}
               {effectiveMode === 'admin_login' &&
                 tr('শুধুমাত্র অনুমোদিত দোকানদার ও কর্মচারীদের জন্য।', 'For authorized shop owners and staff only.')}
               {effectiveMode === 'reset' &&
-                tr('নিবন্ধিত ইমেইল ঠিকানা দিলে রিসেট লিংক পাঠানো হবে।', 'Enter your registered email to receive a reset link.')}
+                (portal === 'admin'
+                  ? tr('নিবন্ধিত ইমেইল ঠিকানা দিলে রিসেট লিংক পাঠানো হবে।', 'Enter your registered email to receive a reset link.')
+                  : resetOtpStep
+                  ? tr('SMS-এ আসা ৬ ডিজিটের OTP এবং নতুন পাসওয়ার্ড দিন।', 'Enter the 6-digit SMS OTP and your new password.')
+                  : tr('নিবন্ধিত মোবাইল নম্বর দিন — আমরা OTP পাঠাবো।', 'Enter your registered mobile number to receive an OTP.'))}
               {effectiveMode === 'new_password' &&
                 tr('কমপক্ষে ৬ অক্ষরের নতুন একটি পাসওয়ার্ড দিন।', 'Choose a new password with at least 6 characters.')}
             </p>
@@ -407,7 +516,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {effectiveMode === 'customer_register' && (
+            {effectiveMode === 'customer_register' && !signupOtpStep && (
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-[#111B21]">{tr('আপনার নাম', 'Your Name')}</label>
                 <div className="relative">
@@ -466,7 +575,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
               </div>
             )}
 
-            {effectiveMode === 'customer_register' && (
+            {effectiveMode === 'customer_register' && !signupOtpStep && (
               <div className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="block text-sm font-semibold text-[#111B21]">{tr('মোবাইল নম্বর', 'Mobile Number')}</label>
@@ -515,7 +624,70 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
               </div>
             )}
 
-            {(effectiveMode === 'admin_login' || effectiveMode === 'reset') && (
+            {/* 6-digit SMS OTP input (Signup Step 2 or Phone Password Reset Step 2) */}
+            {((effectiveMode === 'customer_register' && signupOtpStep) ||
+              (effectiveMode === 'reset' && portal !== 'admin' && resetOtpStep)) && (
+              <div className="space-y-3">
+                <div className="p-3 rounded-2xl bg-[#E8F5E9] border border-emerald-200 flex items-center justify-between gap-2 text-xs text-[#075E54]">
+                  <span className="font-semibold tabular-nums truncate">
+                    SMS OTP → {effectiveMode === 'customer_register' ? contactPhone : resetPhone}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setInfo('');
+                      if (effectiveMode === 'customer_register') setSignupOtpStep(false);
+                      else setResetOtpStep(false);
+                      setOtpCode('');
+                    }}
+                    className="font-bold underline shrink-0"
+                  >
+                    {tr('নম্বর বদলান', 'Change')}
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-semibold text-[#111B21]">
+                    {tr('৬ ডিজিটের OTP কোড', '6-Digit OTP Code')}
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-5 h-5 text-[#54656F] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      required
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="••••••"
+                      className="w-full min-h-[52px] pl-11 pr-4 rounded-2xl border border-slate-300 text-xl font-bold tracking-[0.35em] tabular-nums focus:border-[#128C7E]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    disabled={otpCooldown > 0 || busy}
+                    onClick={() =>
+                      void handleResendOtp(effectiveMode === 'customer_register' ? 'signup' : 'reset')
+                    }
+                    className="text-xs font-bold text-[#075E54] hover:underline disabled:text-[#54656F] disabled:no-underline"
+                  >
+                    {otpCooldown > 0
+                      ? tr(
+                          `আবার OTP পাঠান (${num(otpCooldown)} সে.)`,
+                          `Resend OTP (${otpCooldown}s)`
+                        )
+                      : tr('পুনরায় OTP পাঠান', 'Resend OTP')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(effectiveMode === 'admin_login' || (effectiveMode === 'reset' && portal === 'admin')) && (
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-[#111B21]">
                   {effectiveMode === 'admin_login'
@@ -533,21 +705,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
                     className="w-full min-h-[48px] pl-11 pr-4 rounded-2xl border border-slate-300 text-base focus:border-[#128C7E]"
                   />
                 </div>
-                {effectiveMode === 'reset' && (
-                  <p className="text-xs text-[#54656F]">
-                    {tr(
-                      'মোবাইল নম্বর দিয়ে খোলা অ্যাকাউন্টের পাসওয়ার্ড ভুলে গেলে দোকানদারের সাথে যোগাযোগ করুন।',
-                      'Forgot password for a phone-number account? Please contact the shop.'
-                    )}
-                  </p>
-                )}
               </div>
             )}
 
-            {effectiveMode !== 'reset' && (
+            {effectiveMode === 'reset' && portal !== 'admin' && !resetOtpStep && (
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-[#111B21]">
-                  {effectiveMode === 'new_password' ? tr('নতুন পাসওয়ার্ড', 'New Password') : tr('পাসওয়ার্ড', 'Password')}
+                  {tr('নিবন্ধিত মোবাইল নম্বর', 'Registered Mobile Number')}
+                </label>
+                <div className="relative">
+                  <Phone className="w-5 h-5 text-[#54656F] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    required
+                    value={resetPhone}
+                    onChange={(e) => setResetPhone(e.target.value)}
+                    placeholder="017xxxxxxxx"
+                    className="w-full min-h-[48px] pl-11 pr-4 rounded-2xl border border-slate-300 text-base tabular-nums focus:border-[#128C7E]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {((effectiveMode !== 'reset' && !(effectiveMode === 'customer_register' && signupOtpStep)) ||
+              (effectiveMode === 'reset' && portal !== 'admin' && resetOtpStep)) && (
+              <div className="space-y-1.5">
+                <label className="block text-sm font-semibold text-[#111B21]">
+                  {effectiveMode === 'new_password' || effectiveMode === 'reset'
+                    ? tr('নতুন পাসওয়ার্ড', 'New Password')
+                    : tr('পাসওয়ার্ড', 'Password')}
                 </label>
                 <div className="relative">
                   <Lock className="w-5 h-5 text-[#54656F] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -571,7 +758,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
               </div>
             )}
 
-            {effectiveMode === 'new_password' && (
+            {(effectiveMode === 'new_password' ||
+              (effectiveMode === 'reset' && portal !== 'admin' && resetOtpStep)) && (
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-[#111B21]">
                   {tr('নতুন পাসওয়ার্ড আবার লিখুন', 'Confirm New Password')}
@@ -602,12 +790,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
                 : effectiveMode === 'rider_login'
                 ? tr('রাইডার প্যানেলে প্রবেশ করুন', 'Sign In as Rider')
                 : effectiveMode === 'customer_register'
-                ? tr('অ্যাকাউন্ট তৈরি করুন', 'Create Account')
+                ? signupOtpStep
+                  ? tr('OTP যাচাই করে অ্যাকাউন্ট খুলুন', 'Verify OTP & Create Account')
+                  : tr('OTP কোড পাঠান', 'Send OTP Code')
                 : effectiveMode === 'admin_login'
                 ? tr('অ্যাডমিন প্যানেলে প্রবেশ করুন', 'Sign In as Admin')
                 : effectiveMode === 'new_password'
                 ? tr('পাসওয়ার্ড আপডেট করুন', 'Update Password')
-                : tr('রিসেট লিংক পাঠান', 'Send Reset Link')}
+                : portal === 'admin'
+                ? tr('রিসেট লিংক পাঠান', 'Send Reset Link')
+                : resetOtpStep
+                ? tr('পাসওয়ার্ড পরিবর্তন করুন', 'Reset Password')
+                : tr('রিসেট OTP পাঠান', 'Send Reset OTP')}
             </button>
           </form>
 
@@ -615,24 +809,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
           <div className="space-y-3 text-center text-sm">
             {effectiveMode === 'customer_login' && (
               <>
-                <div className="flex items-center justify-center">
+                <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
                   <button
                     type="button"
                     onClick={() => {
                       setMode('customer_register');
+                      resetOtpUi();
                       setError('');
+                      setInfo('');
                     }}
                     className="text-[#075E54] font-semibold hover:underline"
                   >
-                    {tr('নতুন অ্যাকাউন্ট খুলুন (রেজিস্ট্রেশন)', 'Create new account (Sign up)')}
+                    {tr('নতুন অ্যাকাউন্ট খুলুন', 'Create new account')}
+                  </button>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetPhone(identifier.includes('@') ? '' : identifier);
+                      resetOtpUi();
+                      setError('');
+                      setInfo('');
+                      setMode('reset');
+                    }}
+                    className="text-[#54656F] font-semibold hover:text-[#075E54] hover:underline"
+                  >
+                    {tr('পাসওয়ার্ড ভুলে গেছেন?', 'Forgot password?')}
                   </button>
                 </div>
-                <p className="text-xs text-[#54656F] pt-2 border-t border-slate-100 leading-relaxed">
-                  {tr(
-                    'পাসওয়ার্ড ভুলে গেলে দোকানদারের সাথে যোগাযোগ করুন।',
-                    'Forgot your password? Please contact the shop.'
-                  )}
-                </p>
               </>
             )}
 
@@ -641,7 +845,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
                 type="button"
                 onClick={() => {
                   setMode('customer_login');
+                  resetOtpUi();
                   setError('');
+                  setInfo('');
                 }}
                 className="text-[#075E54] font-semibold hover:underline"
               >
@@ -653,8 +859,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
               <button
                 type="button"
                 onClick={() => {
-                  setMode('customer_login');
+                  setMode(portalToMode(portal));
+                  resetOtpUi();
                   setError('');
+                  setInfo('');
                 }}
                 className="text-[#075E54] font-semibold hover:underline"
               >
@@ -673,12 +881,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
             )}
 
             {effectiveMode === 'rider_login' && (
-              <p className="text-xs text-[#54656F] leading-relaxed">
-                {tr(
-                  'দোকানদার অ্যাডমিন প্যানেল থেকে রাইডারের নম্বর যোগ করলে সেই নম্বর দিয়েই এখানে লগইন করা যাবে।',
-                  'Once the admin adds your number as a rider, you can sign in here with it.'
-                )}
-              </p>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetPhone(identifier.includes('@') ? '' : identifier);
+                    resetOtpUi();
+                    setError('');
+                    setInfo('');
+                    setMode('reset');
+                  }}
+                  className="text-[#128C7E] font-semibold hover:underline"
+                >
+                  {tr('পাসওয়ার্ড ভুলে গেছেন? (OTP দিয়ে রিসেট)', 'Forgot password? (Reset via OTP)')}
+                </button>
+                <p className="text-xs text-[#54656F] leading-relaxed">
+                  {tr(
+                    'দোকানদার অ্যাডমিন প্যানেল থেকে রাইডারের নম্বর যোগ করলে সেই নম্বর দিয়েই এখানে লগইন করা যাবে।',
+                    'Once the admin adds your number as a rider, you can sign in here with it.'
+                  )}
+                </p>
+              </div>
             )}
 
             {effectiveMode === 'admin_login' && (

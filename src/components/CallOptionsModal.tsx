@@ -64,13 +64,13 @@ export const CallOptionsModal: React.FC<CallOptionsModalProps> = ({
     const chat = target.orderChat;
     const counterpartRole: 'customer' | 'rider' =
       chat.currentRole === 'rider' ? 'customer' : 'rider';
-    onClose();
     void orderCall.startOrderCall({
       orderId: chat.orderId,
       orderNumber: chat.orderNumber,
       counterpartName: target.name || chat.counterpartName,
       counterpartRole,
     });
+    onClose();
   };
 
   if (typeof document === 'undefined') return null;
