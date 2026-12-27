@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   DEFAULT_AREAS_CONFIG,
   DEFAULT_COMBOS,
+  DEFAULT_CUSTOMER_INTRO,
   DEFAULT_DELIVERY_MODES,
   DEFAULT_POLICIES,
   DEFAULT_PROMO,
@@ -13,6 +14,9 @@ import {
   type AreaZone,
   type AreasConfig,
   type ComboPackage,
+  type CustomerIntroConfig,
+  type CustomerIntroFitMode,
+  type CustomerIntroMode,
   type DeliveryMode,
   type FeedbackItem,
   type Order,
@@ -632,6 +636,74 @@ export function buildReviewsConfigPayload(enabled: boolean) {
   };
 }
 
+export function mapCustomerIntroRow(
+  row?: Record<string, unknown> | null
+): CustomerIntroConfig {
+  if (!row) return { ...DEFAULT_CUSTOMER_INTRO };
+  const slots = Array.isArray(row.delivery_slots) ? row.delivery_slots : [];
+  const meta =
+    slots.length > 0 && slots[0] && typeof slots[0] === 'object'
+      ? (slots[0] as Record<string, unknown>)
+      : {};
+  const rawMode = String(meta.mode ?? 'cartoon');
+  const mode: CustomerIntroMode =
+    rawMode === 'image' || rawMode === 'video' || rawMode === 'off'
+      ? rawMode
+      : 'cartoon';
+  const fitMode: CustomerIntroFitMode =
+    meta.fitMode === 'cover' ? 'cover' : 'contain';
+  const skipRaw = Number(meta.skipAfterSeconds ?? row.reminder_minutes ?? 2);
+  const autoRaw = Number(meta.autoCloseSeconds ?? row.price_step ?? 6);
+  const isOpen = typeof row.is_open === 'boolean' ? row.is_open : true;
+
+  return {
+    mode: !isOpen ? 'off' : mode,
+    mediaUrl: String(meta.mediaUrl ?? ''),
+    fitMode,
+    title: String(meta.title ?? ''),
+    subtitle: String(meta.subtitle ?? ''),
+    skipAfterSeconds: Math.min(5, Math.max(0, Number.isFinite(skipRaw) ? Math.round(skipRaw) : 2)),
+    autoCloseSeconds: Math.min(15, Math.max(3, Number.isFinite(autoRaw) ? Math.round(autoRaw) : 6)),
+    muted: typeof meta.muted === 'boolean' ? meta.muted : true,
+    updatedAt: (row.updated_at as string | null) ?? null,
+  };
+}
+
+export function buildCustomerIntroPayload(config: CustomerIntroConfig) {
+  const nowIso = new Date().toISOString();
+  const skipAfterSeconds = Math.min(5, Math.max(0, Math.round(config.skipAfterSeconds || 0)));
+  const autoCloseSeconds = Math.min(15, Math.max(3, Math.round(config.autoCloseSeconds || 6)));
+  const cleanMediaUrl =
+    config.mode === 'image'
+      ? config.mediaUrl.trim().slice(0, 420000)
+      : config.mediaUrl.trim().slice(0, 2000);
+
+  return {
+    id: 'customer_intro',
+    is_open: config.mode !== 'off',
+    shop_name: '__customer_intro__',
+    phone: '',
+    whatsapp: '',
+    paid_delivery_charge: 0,
+    free_delivery_min_order: 0,
+    delivery_slots: [
+      {
+        mode: config.mode,
+        mediaUrl: cleanMediaUrl,
+        fitMode: config.fitMode === 'cover' ? 'cover' : 'contain',
+        title: config.title.trim().slice(0, 100),
+        subtitle: config.subtitle.trim().slice(0, 200),
+        skipAfterSeconds,
+        autoCloseSeconds,
+        muted: Boolean(config.muted),
+      },
+    ],
+    price_step: autoCloseSeconds,
+    reminder_minutes: skipAfterSeconds,
+    updated_at: nowIso,
+  };
+}
+
 export const SUPABASE_RIDER_CASH_SQL = `create table if not exists public.rider_cash_handovers (
   id text primary key default gen_random_uuid()::text,
   rider_id uuid not null references auth.users(id) on delete cascade,
@@ -969,6 +1041,7 @@ export function mergeAllSettingsRows(
   const policiesRow = rows.find((r) => r.id === 'policies');
   const areasRow = rows.find((r) => r.id === 'areas');
   const reviewsConfigRow = rows.find((r) => r.id === 'reviews_config');
+  const customerIntroRow = rows.find((r) => r.id === 'customer_intro');
 
   let next = shopRow ? mapSettingsRow(shopRow) : { ...base };
   next = mergeLoyaltyMetaRow(next, loyaltyRow);
@@ -982,6 +1055,13 @@ export function mergeAllSettingsRows(
     next.publicReviewsEnabled = base.publicReviewsEnabled;
   } else {
     next.publicReviewsEnabled = true;
+  }
+  if (customerIntroRow) {
+    next.customerIntro = mapCustomerIntroRow(customerIntroRow);
+  } else if (base.customerIntro) {
+    next.customerIntro = base.customerIntro;
+  } else {
+    next.customerIntro = { ...DEFAULT_CUSTOMER_INTRO };
   }
   return next;
 }

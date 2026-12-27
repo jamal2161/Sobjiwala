@@ -185,6 +185,7 @@ export interface ShopSettings {
   policies: PoliciesConfig;
   areasConfig: AreasConfig;
   publicReviewsEnabled?: boolean;
+  customerIntro?: CustomerIntroConfig;
   lastPriceUpdateAt?: string | null;
   updatedAt?: string | null;
 }
@@ -491,6 +492,17 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'updatedAt' | 'lastPriceUpdate
     allowUnassignedDiscount: false,
   },
   publicReviewsEnabled: true,
+  customerIntro: {
+    mode: 'cartoon',
+    mediaUrl: '',
+    fitMode: 'contain',
+    title: '',
+    subtitle: '',
+    skipAfterSeconds: 2,
+    autoCloseSeconds: 6,
+    muted: true,
+    updatedAt: null,
+  },
 };
 
 export interface DeliveryMode {
@@ -715,5 +727,33 @@ export interface ReferralRecord {
   createdAt?: string | null;
   updatedAt?: string | null;
 }
+
+export type CustomerIntroMode = 'cartoon' | 'image' | 'video' | 'off';
+
+export type CustomerIntroFitMode = 'contain' | 'cover';
+
+export interface CustomerIntroConfig {
+  mode: CustomerIntroMode;
+  mediaUrl: string;
+  fitMode: CustomerIntroFitMode;
+  title: string;
+  subtitle: string;
+  skipAfterSeconds: number;
+  autoCloseSeconds: number;
+  muted: boolean;
+  updatedAt?: string | null;
+}
+
+export const DEFAULT_CUSTOMER_INTRO: CustomerIntroConfig = {
+  mode: 'cartoon',
+  mediaUrl: '',
+  fitMode: 'contain',
+  title: '',
+  subtitle: '',
+  skipAfterSeconds: 2,
+  autoCloseSeconds: 6,
+  muted: true,
+  updatedAt: null,
+};
 
 

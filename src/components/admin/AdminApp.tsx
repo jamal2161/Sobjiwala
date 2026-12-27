@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   Calculator,
+  Clapperboard,
   ClipboardList,
   Copy,
   FileText,
@@ -68,6 +69,7 @@ import { AdminPricingView } from './AdminPricingView';
 import { AdminProductsView } from './AdminProductsView';
 import { AdminCombosView } from './AdminCombosView';
 import { AdminPromoView } from './AdminPromoView';
+import { AdminIntroView } from './AdminIntroView';
 import { AdminFeedbackView } from './AdminFeedbackView';
 import { AdminCashHandoversView } from './AdminCashHandoversView';
 import { AdminAreasView } from './AdminAreasView';
@@ -80,7 +82,7 @@ import { AdminShareQRModal } from '../AppShareQRHub';
 import { restoreScrollPosition, scrollToTopInstant } from '../../utils/scroll';
 import { AccountsAuditPage } from '../../features/accounts-audit/AccountsAuditPage';
 
-type AdminScreen = 'home' | 'orders' | 'pricing' | 'products' | 'combos' | 'promo' | 'areas' | 'policies' | 'referrals' | 'feedback' | 'cash' | 'reports' | 'settings' | 'accounts_audit';
+type AdminScreen = 'home' | 'orders' | 'pricing' | 'products' | 'combos' | 'promo' | 'intro' | 'areas' | 'policies' | 'referrals' | 'feedback' | 'cash' | 'reports' | 'settings' | 'accounts_audit';
 
 export const AdminApp: React.FC = () => {
   const { firebaseUser, profile, authReady, logout, schemaMissing } = useAuth();
@@ -294,7 +296,7 @@ export const AdminApp: React.FC = () => {
       const { data, error } = await supabase
         .from('settings')
         .select('*')
-        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config']);
+        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config', 'customer_intro']);
       if (!active) return;
       if (error) {
         if (isPermissionDeniedError(error)) {
@@ -1069,6 +1071,42 @@ export const AdminApp: React.FC = () => {
                 </div>
               </button>
 
+              {/* 4b. Customer Intro (Video / Banner / Poster) */}
+              <button
+                type="button"
+                onClick={() => openScreen('intro')}
+                className="relative bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
+              >
+                <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                  <Clapperboard className="w-8 h-8" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                      {tr('ইন্ট্রো ভিডিও / পোস্টার', 'Intro Video / Poster')}
+                    </h2>
+                    <span
+                      className={`text-xs font-bold px-2.5 py-0.5 rounded-lg ${
+                        settings.customerIntro?.mode === 'off'
+                          ? 'bg-slate-100 text-[#54656F]'
+                          : 'bg-indigo-50 text-indigo-700'
+                      }`}
+                    >
+                      {settings.customerIntro?.mode === 'video'
+                        ? tr('ভিডিও', 'Video')
+                        : settings.customerIntro?.mode === 'image'
+                        ? tr('পোস্টার', 'Poster')
+                        : settings.customerIntro?.mode === 'off'
+                        ? tr('বন্ধ', 'Off')
+                        : tr('কার্টুন', 'Cartoon')}
+                    </span>
+                  </div>
+                  <p className="text-sm text-[#54656F] mt-1 line-clamp-1">
+                    {tr('অ্যাপ খোলার শুরুতে ভিডিও, ব্যানার বা পোস্টার (স্কিপ বাটনসহ)', 'Startup video, banner or poster with skip countdown')}
+                  </p>
+                </div>
+              </button>
+
               {/* 5. Reviews & Complaints */}
               <button
                 type="button"
@@ -1312,6 +1350,29 @@ export const AdminApp: React.FC = () => {
             promo={promo}
             onBack={() => goBackFromScreen('promo')}
             onSaved={(next) => setPromo(next)}
+            onToast={showToast}
+          />
+        )}
+
+        {screen === 'intro' && (
+          <AdminIntroView
+            intro={
+              settings.customerIntro ?? {
+                mode: 'cartoon',
+                mediaUrl: '',
+                fitMode: 'contain',
+                title: '',
+                subtitle: '',
+                skipAfterSeconds: 2,
+                autoCloseSeconds: 6,
+                muted: true,
+              }
+            }
+            shopName={shopNameText(settings.shopName)}
+            onSaved={(next) =>
+              setSettings((prev) => ({ ...prev, customerIntro: next }))
+            }
+            onBack={() => goBackFromScreen('intro')}
             onToast={showToast}
           />
         )}

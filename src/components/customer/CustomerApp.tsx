@@ -111,6 +111,7 @@ type CustomerTab = 'shop' | 'cart' | 'orders' | 'refer' | 'profile';
 
 const CART_STORAGE_KEY = 'sobjiwala_cart_v1';
 const SEEN_PROMO_STORAGE_KEY = 'sobjiwala_seen_promo_version_v1';
+const INTRO_CACHE_STORAGE_KEY = 'sobjiwala_customer_intro_cache_v1';
 
 export const CustomerApp: React.FC = () => {
   const { firebaseUser, profile, authReady, schemaMissing, refreshProfile } = useAuth();
@@ -142,7 +143,20 @@ export const CustomerApp: React.FC = () => {
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [productsError, setProductsError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
-  const [settings, setSettings] = useState<ShopSettings>({ ...DEFAULT_SETTINGS });
+  const [settings, setSettings] = useState<ShopSettings>(() => {
+    try {
+      const raw = localStorage.getItem(INTRO_CACHE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return { ...DEFAULT_SETTINGS, customerIntro: parsed };
+        }
+      }
+    } catch {
+      // Ignore cache read error
+    }
+    return { ...DEFAULT_SETTINGS };
+  });
   const [combos, setCombos] = useState<ComboPackage[]>(() =>
     DEFAULT_COMBOS.map((c) => ({ ...c, items: [] }))
   );
@@ -614,11 +628,21 @@ export const CustomerApp: React.FC = () => {
       const { data, error } = await supabase
         .from('settings')
         .select('*')
-        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config']);
+        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config', 'customer_intro']);
       if (!active || error || !data) return;
 
       const rows = data as Array<Record<string, unknown>>;
-      setSettings((prev) => mergeAllSettingsRows(prev, rows));
+      setSettings((prev) => {
+        const merged = mergeAllSettingsRows(prev, rows);
+        try {
+          if (merged.customerIntro) {
+            localStorage.setItem(INTRO_CACHE_STORAGE_KEY, JSON.stringify(merged.customerIntro));
+          }
+        } catch {
+          // Ignore quota/storage errors
+        }
+        return merged;
+      });
       const combosRow = rows.find((r) => r.id === 'combos');
       if (combosRow) setCombos(mapCombosRow(combosRow));
 
@@ -1135,8 +1159,9 @@ export const CustomerApp: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F6F8F7] flex flex-col">
-      {showSplash && (
+      {showSplash && settings.customerIntro?.mode !== 'off' && (
         <CustomerSplashIntro
+          config={settings.customerIntro}
           shopName={shopNameText(settings.shopName)}
           onFinish={() => setShowSplash(false)}
         />
