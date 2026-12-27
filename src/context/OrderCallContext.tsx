@@ -107,6 +107,8 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
   const phaseRef = useRef<CallPhase>('idle');
   const callMetaRef = useRef<ActiveCallMeta | null>(null);
   const speakerOnRef = useRef(true);
+  const onToastRef = useRef(onToast);
+  const trRef = useRef(tr);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
@@ -128,9 +130,19 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
   const activeAttemptRef = useRef(0);
   const [inboxTick, setInboxTick] = useState(0);
 
-  phaseRef.current = phase;
-  callMetaRef.current = callMeta;
+  onToastRef.current = onToast;
+  trRef.current = tr;
   speakerOnRef.current = speakerOn;
+
+  const setPhaseSync = useCallback((next: CallPhase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+
+  const setCallMetaSync = useCallback((next: ActiveCallMeta | null) => {
+    callMetaRef.current = next;
+    setCallMeta(next);
+  }, []);
 
   const stopRingtone = useCallback(() => {
     if (ringtoneTimerRef.current !== null) {
@@ -364,11 +376,11 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       setSpeakerOn(true);
       speakerOnRef.current = true;
       setDurationSec(0);
-      setCallMeta(null);
-      setPhase('idle');
-      if (toastText) onToast?.(toastText, tone);
+      setCallMetaSync(null);
+      setPhaseSync('idle');
+      if (toastText) onToastRef.current?.(toastText, tone);
     },
-    [onToast, stopRingtone, teardownRemoteGain]
+    [setCallMetaSync, setPhaseSync, stopRingtone, teardownRemoteGain]
   );
 
   const startDurationTimer = useCallback(() => {
@@ -380,58 +392,61 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
   }, []);
 
   /**
-   * Reliable REST Broadcast helper (zero WebSocket subscribe race & never removes receiver's inbox channel).
-   * Falls back to a quick WebSocket broadcast only if httpSend isn't available or fails.
+   * Reliable Broadcast helper:
+   * - Reuses an already-joined WebSocket channel when sending on the active call channel.
+   * - Uses a short-lived temporary channel (always removed in `finally`) for REST broadcast
+   *   to a peer's inbox (`httpSend` first, legacy `send()` REST fallback for older servers).
+   * - Never removes the user's own active `call-inbox-${uid}` or `callChannelRef.current`.
    */
   const sendBroadcastReliable = useCallback(
     async (topic: string, event: string, payload: Record<string, unknown>) => {
+      // Never touch our own active inbox channel
+      if (uid && topic === `call-inbox-${uid}`) return false;
+
       const existing =
         typeof supabase.getChannels === 'function'
           ? supabase.getChannels().find((c) => c.topic === `realtime:${topic}`)
           : undefined;
-      const ch =
+
+      // If this exact channel is already joined via WebSocket, send immediately over WS
+      if (existing && (existing as unknown as { state?: string }).state === 'joined') {
+        try {
+          const wsRes = await existing.send({ type: 'broadcast', event, payload });
+          if (wsRes === 'ok') return true;
+        } catch {
+          // Fall through to REST below
+        }
+      }
+
+      const temp =
         existing ??
         supabase.channel(topic, {
           config: { broadcast: { self: false, ack: true } },
         });
-
-      if (typeof ch.httpSend === 'function') {
-        try {
-          const res = await ch.httpSend(event, payload, { timeout: 6000 });
-          if (res.success) return true;
-        } catch {
-          // Fall through to WebSocket broadcast below
-        }
-      }
-
-      // Careful fallback: ONLY subscribe temporary WS channel if it's NOT the current user's own active inbox
-      if (existing) {
-        try {
-          await ch.send({ type: 'broadcast', event, payload });
-          return true;
-        } catch {
-          return false;
-        }
-      }
-      if (uid && topic === `call-inbox-${uid}`) return false;
+      const shouldRemove = !existing;
 
       try {
-        await new Promise<void>((resolve) => {
-          const timer = window.setTimeout(resolve, 2500);
-          ch.subscribe((status) => {
-            if (status === 'SUBSCRIBED') {
-              window.clearTimeout(timer);
-              resolve();
-            }
-          });
-        });
-        await ch.send({ type: 'broadcast', event, payload });
-        window.setTimeout(() => {
-          supabase.removeChannel(ch);
-        }, 600);
-        return true;
+        if (typeof temp.httpSend === 'function') {
+          try {
+            const res = await temp.httpSend(event, payload, { timeout: 6000 });
+            if (res.success) return true;
+          } catch {
+            // Fall through to legacy REST batch endpoint below
+          }
+        }
+
+        // Legacy REST batch broadcast works on all Supabase Realtime versions when unsubscribed
+        if ((temp as unknown as { state?: string }).state !== 'joined') {
+          const restRes = await temp.send({ type: 'broadcast', event, payload });
+          if (restRes === 'ok') return true;
+        }
+        return false;
       } catch {
         return false;
+      } finally {
+        if (shouldRemove) {
+          void supabase.removeChannel(temp);
+        }
       }
     },
     [uid]
@@ -439,31 +454,33 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
 
   const sendSignalToInbox = useCallback(
     async (recipientUid: string, event: string, payload: Record<string, unknown>) => {
+      if (!recipientUid || recipientUid === uid) return false;
       return sendBroadcastReliable(`call-inbox-${recipientUid}`, event, payload);
     },
-    [sendBroadcastReliable]
+    [sendBroadcastReliable, uid]
   );
 
   const sendCallEvent = useCallback(
     async (event: string, payload: Record<string, unknown>) => {
       const ch = callChannelRef.current;
       const topic = callTopicRef.current;
+      if (ch && (ch as unknown as { state?: string }).state === 'joined') {
+        try {
+          const wsRes = await ch.send({ type: 'broadcast', event, payload });
+          if (wsRes === 'ok') return;
+        } catch {
+          // fall back to REST below
+        }
+      }
       if (ch && typeof ch.httpSend === 'function') {
         try {
           const res = await ch.httpSend(event, payload, { timeout: 5000 });
           if (res.success) return;
         } catch {
-          // fall back to WS send below
+          // fall back below
         }
       }
-      if (ch) {
-        try {
-          await ch.send({ type: 'broadcast', event, payload });
-        } catch {
-          // retry via topic channel if available
-          if (topic) void sendBroadcastReliable(topic, event, payload);
-        }
-      } else if (topic) {
+      if (topic) {
         void sendBroadcastReliable(topic, event, payload);
       }
     },
@@ -502,7 +519,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         offerRetryIntervalRef.current = null;
       }
       if (phaseRef.current !== 'connected') {
-        setPhase('connected');
+        setPhaseSync('connected');
         startDurationTimer();
       }
     };
@@ -513,7 +530,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         markConnected();
       } else if (st === 'failed') {
         cleanupCall(
-          tr(
+          trRef.current(
             'নেটওয়ার্কের কারণে কল সংযোগ হয়নি। অনুগ্রহ করে অর্ডার চ্যাট বা ফোনে কল করুন।',
             'Could not connect voice call over this network. Please use Order Chat or phone call.'
           ),
@@ -532,7 +549,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
 
     pcRef.current = pc;
     return pc;
-  }, [attachRemoteStream, cleanupCall, sendCallEvent, startDurationTimer, stopRingtone, tr]);
+  }, [attachRemoteStream, cleanupCall, sendCallEvent, setPhaseSync, startDurationTimer, stopRingtone]);
 
   const joinCallChannel = useCallback(
     (orderId: string, callId: string, isCaller: boolean) => {
@@ -560,7 +577,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
             await sendCallEvent('offer', { sdp: pc.localDescription.toJSON() });
           }
         } catch {
-          cleanupCall(tr('কল শুরু করা যায়নি। আবার চেষ্টা করুন।', 'Could not start voice call.'), 'error');
+          cleanupCall(trRef.current('কল শুরু করা যায়নি। আবার চেষ্টা করুন।', 'Could not start voice call.'), 'error');
         }
       };
 
@@ -574,7 +591,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
               window.clearInterval(inviteIntervalRef.current);
               inviteIntervalRef.current = null;
             }
-            setPhase('connecting');
+            setPhaseSync('connecting');
             await sendOfferNow();
             // Retry offer cleanly every 1.6s until answer arrives
             if (offerRetryIntervalRef.current !== null) {
@@ -622,7 +639,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
               await sendCallEvent('answer', { sdp: pc.localDescription.toJSON() });
             }
           } catch {
-            cleanupCall(tr('কল রিসিভ করতে সমস্যা হয়েছে।', 'Could not answer the call.'), 'error');
+            cleanupCall(trRef.current('কল রিসিভ করতে সমস্যা হয়েছে।', 'Could not answer the call.'), 'error');
           }
         })
         .on('broadcast', { event: 'answer' }, async ({ payload }) => {
@@ -642,7 +659,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
               pendingIceRef.current = [];
             }
           } catch {
-            cleanupCall(tr('কল সংযোগে সমস্যা হয়েছে।', 'Call connection failed.'), 'error');
+            cleanupCall(trRef.current('কল সংযোগে সমস্যা হয়েছে।', 'Call connection failed.'), 'error');
           }
         })
         .on('broadcast', { event: 'ice_candidate' }, async ({ payload }) => {
@@ -655,13 +672,13 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
           }
         })
         .on('broadcast', { event: 'hangup' }, () => {
-          cleanupCall(tr('কল শেষ হয়েছে।', 'Call ended.'), 'info');
+          cleanupCall(trRef.current('কল শেষ হয়েছে।', 'Call ended.'), 'info');
         })
         .on('broadcast', { event: 'decline' }, () => {
-          cleanupCall(tr('অন্য পাশ থেকে কল কেটে দেওয়া হয়েছে।', 'Call was declined.'), 'info');
+          cleanupCall(trRef.current('অন্য পাশ থেকে কল কেটে দেওয়া হয়েছে।', 'Call was declined.'), 'info');
         })
         .on('broadcast', { event: 'busy' }, () => {
-          cleanupCall(tr('অন্য পাশ এখন অন্য একটি কলে ব্যস্ত।', 'User is busy on another call.'), 'info');
+          cleanupCall(trRef.current('অন্য পাশ এখন অন্য একটি কলে ব্যস্ত।', 'User is busy on another call.'), 'info');
         });
 
       callChannelRef.current = channel;
@@ -675,7 +692,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         });
       });
     },
-    [cleanupCall, ensurePeerConnection, sendCallEvent, stopRingtone, tr]
+    [cleanupCall, ensurePeerConnection, sendCallEvent, setPhaseSync, stopRingtone]
   );
 
   // Re-establish incoming call inbox whenever device wakes up or network reconnects
@@ -694,8 +711,12 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
   }, []);
 
   // Global per-user incoming call inbox listener (works across all tabs of Customer/Rider app)
+  // NOTE: Intentionally depends ONLY on [uid, role, inboxTick] so parent re-renders never tear down the inbox.
   useEffect(() => {
     if (!uid) return;
+    let disposed = false;
+    let retryTimer: number | null = null;
+
     const inbox = supabase.channel(`call-inbox-${uid}`, {
       config: { broadcast: { self: false } },
     });
@@ -735,6 +756,8 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
           .eq('id', orderId)
           .maybeSingle();
 
+        if (disposed) return;
+
         if (error || !orderRow || !orderRow.rider_id) {
           seenCallIdsRef.current.delete(callId);
           return;
@@ -748,11 +771,12 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
 
         if (!isValidCustomerCaller && !isValidRiderCaller) return;
 
+        const t = trRef.current;
         const displayName =
           callerName ||
-          (callerRole === 'rider' ? tr('রাইডার', 'Rider') : tr('কাস্টমার', 'Customer'));
+          (callerRole === 'rider' ? t('রাইডার', 'Rider') : t('কাস্টমার', 'Customer'));
 
-        setCallMeta({
+        setCallMetaSync({
           callId,
           orderId,
           orderNumber: orderNumber || String(orderRow.order_number ?? ''),
@@ -762,7 +786,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         });
         setSpeakerOn(true);
         speakerOnRef.current = true;
-        setPhase('incoming');
+        setPhaseSync('incoming');
         startRingtone('incoming');
 
         // Also show OS/browser notification if user has granted permission and app is in background
@@ -774,9 +798,9 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
             document.visibilityState !== 'visible'
           ) {
             new Notification(
-              tr(`ইনকামিং অ্যাপ কল: ${displayName}`, `Incoming App Call: ${displayName}`),
+              t(`ইনকামিং অ্যাপ কল: ${displayName}`, `Incoming App Call: ${displayName}`),
               {
-                body: tr(
+                body: t(
                   `অর্ডার ${orderNumber || orderRow.order_number || ''} — কল ধরতে অ্যাপ খুলুন।`,
                   `Order ${orderNumber || orderRow.order_number || ''} — open the app to answer.`
                 ),
@@ -789,39 +813,49 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         }
 
         ringTimeoutRef.current = window.setTimeout(() => {
-          cleanupCall(tr('মিসড কল — সময় শেষ হয়েছে।', 'Missed call.'), 'info');
+          cleanupCall(trRef.current('মিসড কল — সময় শেষ হয়েছে।', 'Missed call.'), 'info');
         }, RING_TIMEOUT_MS);
       })
       .on('broadcast', { event: 'call_cancel' }, ({ payload }) => {
         if (payload?.callId && callMetaRef.current?.callId === payload.callId) {
-          cleanupCall(tr('কলটি কেটে দেওয়া হয়েছে।', 'Caller ended the call.'), 'info');
+          cleanupCall(trRef.current('কলটি কেটে দেওয়া হয়েছে।', 'Caller ended the call.'), 'info');
         }
       })
       .on('broadcast', { event: 'busy' }, ({ payload }) => {
         if (payload?.callId && callMetaRef.current?.callId === payload.callId) {
-          cleanupCall(tr('অন্য পাশ এখন অন্য একটি কলে ব্যস্ত।', 'User is busy on another call.'), 'info');
+          cleanupCall(trRef.current('অন্য পাশ এখন অন্য একটি কলে ব্যস্ত।', 'User is busy on another call.'), 'info');
         }
       })
-      .subscribe();
+      .subscribe((status) => {
+        if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && !disposed) {
+          if (retryTimer !== null) window.clearTimeout(retryTimer);
+          retryTimer = window.setTimeout(() => {
+            if (!disposed) setInboxTick((t) => t + 1);
+          }, 3000);
+        }
+      });
 
     return () => {
+      disposed = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       supabase.removeChannel(inbox);
     };
-  }, [cleanupCall, inboxTick, role, sendSignalToInbox, startRingtone, tr, uid]);
+  }, [cleanupCall, inboxTick, role, sendSignalToInbox, setCallMetaSync, setPhaseSync, startRingtone, uid]);
 
   const startOrderCall = useCallback(
     async (input: StartOrderCallInput) => {
+      const t = trRef.current;
       if (!uid) {
-        onToast?.(tr('কল করতে আগে লগইন করুন।', 'Please sign in to place a call.'), 'error');
+        onToastRef.current?.(t('কল করতে আগে লগইন করুন।', 'Please sign in to place a call.'), 'error');
         return;
       }
       if (phaseRef.current !== 'idle') {
-        onToast?.(tr('আপনি এখনই একটি কলে আছেন।', 'You are already in a call.'), 'info');
+        onToastRef.current?.(t('আপনি এখনই একটি কলে আছেন।', 'You are already in a call.'), 'info');
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
-        onToast?.(
-          tr(
+        onToastRef.current?.(
+          t(
             'এই ব্রাউজারে অ্যাপ কলিং সাপোর্ট করছে না — অনুগ্রহ করে অর্ডার চ্যাট বা ফোনে কল করুন।',
             'In-app voice calling is not supported on this browser.'
           ),
@@ -836,7 +870,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       seenCallIdsRef.current.add(callId);
       offerSentRef.current = false;
 
-      setCallMeta({
+      setCallMetaSync({
         callId,
         orderId: input.orderId,
         orderNumber: input.orderNumber,
@@ -847,12 +881,27 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       setMuted(false);
       setSpeakerOn(true);
       speakerOnRef.current = true;
-      setPhase('preparing');
+      setPhaseSync('preparing');
 
-      // Unlock remote audio element during user gesture for reliable mobile playback
+      // Unlock remote audio element & AudioContext during user gesture for reliable mobile playback
       if (remoteAudioRef.current) {
         remoteAudioRef.current.muted = false;
         remoteAudioRef.current.volume = 1.0;
+      }
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          if (!ringAudioCtxRef.current || ringAudioCtxRef.current.state === 'closed') {
+            ringAudioCtxRef.current = new AudioCtx();
+          }
+          if (ringAudioCtxRef.current.state === 'suspended') {
+            void ringAudioCtxRef.current.resume().catch(() => undefined);
+          }
+        }
+      } catch {
+        // ignore
       }
 
       // Step 1: Request microphone permission immediately inside user gesture chain
@@ -865,7 +914,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
           },
         });
         if (attemptId !== activeAttemptRef.current) {
-          stream.getTracks().forEach((t) => t.stop());
+          stream.getTracks().forEach((trck) => trck.stop());
           return;
         }
         localStreamRef.current = stream;
@@ -895,7 +944,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
 
       if (error || !orderRow || !orderRow.rider_id) {
         cleanupCall(
-          tr(
+          trRef.current(
             'এই অর্ডারে এখন কোনো রাইডার অ্যাসাইন নেই — কল করা যাবে না।',
             'No rider is assigned to this order.'
           ),
@@ -905,7 +954,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       }
       if (orderRow.status !== 'accepted' && orderRow.status !== 'on_the_way') {
         cleanupCall(
-          tr(
+          trRef.current(
             'অর্ডার শেষ বা বাতিল হওয়ায় অ্যাপ কল বন্ধ আছে।',
             'In-app calling is closed for completed or cancelled orders.'
           ),
@@ -918,13 +967,13 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         role === 'rider' ? String(orderRow.user_id) : String(orderRow.rider_id);
       if (!recipientUid || recipientUid === uid) {
         cleanupCall(
-          tr('এই মুহূর্তে কল করা সম্ভব হচ্ছে না।', 'Cannot place call right now.'),
+          trRef.current('এই মুহূর্তে কল করা সম্ভব হচ্ছে না।', 'Cannot place call right now.'),
           'error'
         );
         return;
       }
 
-      setCallMeta({
+      setCallMetaSync({
         callId,
         orderId: input.orderId,
         orderNumber: input.orderNumber || String(orderRow.order_number ?? ''),
@@ -932,7 +981,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         peerName: input.counterpartName,
         peerRole: input.counterpartRole,
       });
-      setPhase('outgoing');
+      setPhaseSync('outgoing');
       startRingtone('outgoing');
 
       await joinCallChannel(input.orderId, callId, true);
@@ -940,6 +989,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
 
       const sendInvite = () => {
         if (phaseRef.current !== 'outgoing') return;
+        const currTr = trRef.current;
         void sendSignalToInbox(recipientUid, 'call_invite', {
           callId,
           orderId: input.orderId,
@@ -947,7 +997,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
           callerId: uid,
           callerName:
             profile?.name ||
-            (role === 'rider' ? tr('রাইডার', 'Rider') : tr('কাস্টমার', 'Customer')),
+            (role === 'rider' ? currTr('রাইডার', 'Rider') : currTr('কাস্টমার', 'Customer')),
           callerRole: role,
           sentAt: Date.now(),
         });
@@ -960,7 +1010,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         if (phaseRef.current === 'outgoing') {
           void sendSignalToInbox(recipientUid, 'call_cancel', { callId, orderId: input.orderId });
           cleanupCall(
-            tr(
+            trRef.current(
               'কোনো সাড়া পাওয়া যায়নি — অন্য পাশের অ্যাপ খোলা না থাকলে অর্ডার চ্যাট বা ফোনে কল করুন।',
               'No answer — if their app is closed, try Order Chat or phone call.'
             ),
@@ -972,12 +1022,12 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     [
       cleanupCall,
       joinCallChannel,
-      onToast,
       profile?.name,
       role,
       sendSignalToInbox,
+      setCallMetaSync,
+      setPhaseSync,
       startRingtone,
-      tr,
       uid,
     ]
   );
@@ -991,7 +1041,12 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       ringTimeoutRef.current = null;
     }
 
-    setPhase('connecting');
+    setPhaseSync('connecting');
+
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = speakerOnRef.current ? 1.0 : 0.5;
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -1025,7 +1080,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     readyIntervalRef.current = window.setInterval(sendReady, 1200);
     ringTimeoutRef.current = window.setTimeout(() => {
       if (phaseRef.current === 'connecting') {
-        cleanupCall(tr('সংযোগে সময় বেশি লাগছে — আবার চেষ্টা করুন।', 'Connection timed out.'), 'error');
+        cleanupCall(trRef.current('সংযোগে সময় বেশি লাগছে — আবার চেষ্টা করুন।', 'Connection timed out.'), 'error');
       }
     }, 18_000);
   };
@@ -1058,8 +1113,8 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
   const toggleMute = () => {
     if (!localStreamRef.current) return;
     const next = !muted;
-    localStreamRef.current.getAudioTracks().forEach((t) => {
-      t.enabled = !next;
+    localStreamRef.current.getAudioTracks().forEach((trck) => {
+      trck.enabled = !next;
     });
     setMuted(next);
   };
@@ -1071,33 +1126,38 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     void applySpeakerOutput(next);
   };
 
+  const cleanupCallRef = useRef(cleanupCall);
+  cleanupCallRef.current = cleanupCall;
+
+  // Run cleanup ONLY when OrderCallProvider actually unmounts
   useEffect(() => {
     return () => {
-      cleanupCall();
+      cleanupCallRef.current();
     };
-  }, [cleanupCall]);
+  }, []);
 
   const handleMicGranted = useCallback(() => {
     setShowMicBanner(false);
     setMicModal(null);
     const retryInput = pendingCallRetryRef.current;
     pendingCallRetryRef.current = null;
+    const t = trRef.current;
     if (retryInput) {
-      onToast?.(
-        tr('মাইক্রোফোন চালু হয়েছে — এখন কল যাচ্ছে...', 'Microphone enabled — placing call...'),
+      onToastRef.current?.(
+        t('মাইক্রোফোন চালু হয়েছে — এখন কল যাচ্ছে...', 'Microphone enabled — placing call...'),
         'success'
       );
       void startOrderCall(retryInput);
     } else {
-      onToast?.(
-        tr(
+      onToastRef.current?.(
+        t(
           'মাইক্রোফোন চালু হয়েছে! এখন থেকে অ্যাপেই ফ্রি কল করতে ও ধরতে পারবেন।',
           'Microphone enabled! You can now make and answer free in-app calls.'
         ),
         'success'
       );
     }
-  }, [onToast, startOrderCall, tr]);
+  }, [startOrderCall]);
 
   return (
     <OrderCallContext.Provider value={{ phase, startOrderCall }}>
