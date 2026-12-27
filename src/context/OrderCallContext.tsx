@@ -695,18 +695,47 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     [cleanupCall, ensurePeerConnection, sendCallEvent, setPhaseSync, stopRingtone]
   );
 
-  // Re-establish incoming call inbox whenever device wakes up or network reconnects
+  // Track active call state globally so PWA service-worker updates never reload mid-call
   useEffect(() => {
-    const onWake = () => {
-      if (document.visibilityState === 'visible') {
-        setInboxTick((t) => t + 1);
-      }
-    };
-    window.addEventListener('online', onWake);
-    document.addEventListener('visibilitychange', onWake);
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as { __sobjiwalaInCall?: boolean };
+    win.__sobjiwalaInCall = phase !== 'idle';
     return () => {
-      window.removeEventListener('online', onWake);
-      document.removeEventListener('visibilitychange', onWake);
+      win.__sobjiwalaInCall = false;
+    };
+  }, [phase]);
+
+  // Re-establish incoming call inbox whenever device wakes up, returns from bfcache, or network reconnects
+  useEffect(() => {
+    const wakeReconnect = () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const rt = supabase.realtime as unknown as {
+          isConnected?: () => boolean;
+          connect?: () => void;
+        };
+        if (typeof rt?.isConnected === 'function' && !rt.isConnected()) {
+          rt.connect?.();
+        }
+      } catch {
+        // ignore
+      }
+      setInboxTick((t) => t + 1);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') wakeReconnect();
+    };
+
+    window.addEventListener('online', wakeReconnect);
+    window.addEventListener('pageshow', wakeReconnect);
+    window.addEventListener('focus', wakeReconnect);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', wakeReconnect);
+      window.removeEventListener('pageshow', wakeReconnect);
+      window.removeEventListener('focus', wakeReconnect);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
@@ -749,12 +778,28 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         if (seenCallIdsRef.current.has(callId)) return;
         seenCallIdsRef.current.add(callId);
 
-        // Strictly verify active assigned order ownership via RLS-protected Supabase SELECT
-        const { data: orderRow, error } = await supabase
+        // Strictly verify active assigned order ownership via RLS-protected Supabase SELECT.
+        // In installed PWAs waking from sleep, JWT refresh may lag ~500ms, so retry once on error/empty.
+        let { data: orderRow, error } = await supabase
           .from('orders')
           .select('id, order_number, user_id, rider_id, status')
           .eq('id', orderId)
           .maybeSingle();
+
+        if (disposed) return;
+
+        if (error || !orderRow) {
+          await supabase.auth.getSession().catch(() => undefined);
+          await new Promise((r) => window.setTimeout(r, 350));
+          if (disposed) return;
+          const retry = await supabase
+            .from('orders')
+            .select('id, order_number, user_id, rider_id, status')
+            .eq('id', orderId)
+            .maybeSingle();
+          orderRow = retry.data;
+          error = retry.error;
+        }
 
         if (disposed) return;
 
@@ -789,27 +834,46 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         setPhaseSync('incoming');
         startRingtone('incoming');
 
-        // Also show OS/browser notification if user has granted permission and app is in background
-        try {
-          if (
-            typeof window !== 'undefined' &&
-            'Notification' in window &&
-            Notification.permission === 'granted' &&
-            document.visibilityState !== 'visible'
-          ) {
-            new Notification(
-              t(`ইনকামিং অ্যাপ কল: ${displayName}`, `Incoming App Call: ${displayName}`),
-              {
-                body: t(
-                  `অর্ডার ${orderNumber || orderRow.order_number || ''} — কল ধরতে অ্যাপ খুলুন।`,
-                  `Order ${orderNumber || orderRow.order_number || ''} — open the app to answer.`
-                ),
-                tag: `sobjiwala-call-${callId}`,
-              }
-            );
+        // Show OS/PWA notification via Service Worker (required on Android installed PWAs) when hidden
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted' &&
+          document.visibilityState !== 'visible'
+        ) {
+          const notifTitle = t(
+            `ইনকামিং অ্যাপ কল: ${displayName}`,
+            `Incoming App Call: ${displayName}`
+          );
+          const notifBody = t(
+            `অর্ডার ${orderNumber || orderRow.order_number || ''} — কল ধরতে অ্যাপ খুলুন।`,
+            `Order ${orderNumber || orderRow.order_number || ''} — open the app to answer.`
+          );
+          const notifOptions: NotificationOptions & { vibrate?: number[] } = {
+            body: notifBody,
+            tag: `sobjiwala-call-${callId}`,
+            requireInteraction: true,
+            icon: role === 'rider' ? '/rider-192x192.png' : '/pwa-192x192.png',
+            vibrate: [400, 150, 400, 150, 400],
+            data: { url: role === 'rider' ? '/rider' : '/' },
+          };
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.ready
+              .then((reg) => reg.showNotification(notifTitle, notifOptions))
+              .catch(() => {
+                try {
+                  new Notification(notifTitle, { body: notifBody, tag: notifOptions.tag });
+                } catch {
+                  // ignore
+                }
+              });
+          } else {
+            try {
+              new Notification(notifTitle, { body: notifBody, tag: notifOptions.tag });
+            } catch {
+              // ignore
+            }
           }
-        } catch {
-          // ignore
         }
 
         ringTimeoutRef.current = window.setTimeout(() => {
@@ -835,8 +899,24 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         }
       });
 
+    // Periodic health check for installed PWAs whose WebSocket silently drops after idle/sleep
+    const healthTimer = window.setInterval(() => {
+      if (disposed || document.visibilityState === 'hidden') return;
+      const chState = (inbox as unknown as { state?: string }).state;
+      const rt = supabase.realtime as unknown as {
+        isConnected?: () => boolean;
+        connect?: () => void;
+      };
+      const socketDown = typeof rt?.isConnected === 'function' && !rt.isConnected();
+      if (socketDown || (chState && chState !== 'joined' && chState !== 'joining')) {
+        if (socketDown) rt.connect?.();
+        setInboxTick((t) => t + 1);
+      }
+    }, 20_000);
+
     return () => {
       disposed = true;
+      window.clearInterval(healthTimer);
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       supabase.removeChannel(inbox);
     };
@@ -934,13 +1014,26 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       }
 
       // Step 2: Verify active assigned order ownership & derive peerId from DB
-      const { data: orderRow, error } = await supabase
+      // Retry once after session refresh in case a waking standalone PWA had a stale JWT
+      let { data: orderRow, error } = await supabase
         .from('orders')
         .select('id, order_number, user_id, rider_id, status')
         .eq('id', input.orderId)
         .maybeSingle();
 
       if (attemptId !== activeAttemptRef.current) return;
+
+      if (error || !orderRow) {
+        await supabase.auth.getSession().catch(() => undefined);
+        const retry = await supabase
+          .from('orders')
+          .select('id, order_number, user_id, rider_id, status')
+          .eq('id', input.orderId)
+          .maybeSingle();
+        orderRow = retry.data;
+        error = retry.error;
+        if (attemptId !== activeAttemptRef.current) return;
+      }
 
       if (error || !orderRow || !orderRow.rider_id) {
         cleanupCall(
@@ -1174,7 +1267,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       {/* Clickable Microphone Notification Banner */}
       {showMicBanner && !micModal && phase === 'idle' && typeof document !== 'undefined' &&
         createPortal(
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[120] w-[calc(100%-2rem)] max-w-md animate-fade-in">
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[190] w-[calc(100%-2rem)] max-w-md animate-fade-in">
             <button
               type="button"
               onClick={() => setMicModal({ state: 'denied', reason: 'outgoing' })}
@@ -1207,12 +1300,12 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         />
       )}
 
-      {/* Global Incoming / Outgoing / Active In-App Call Overlay */}
+      {/* Global Incoming / Outgoing / Active In-App Call Overlay (above splash/install/modals) */}
       {phase !== 'idle' &&
         callMeta &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div className="fixed inset-0 z-[140] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="fixed inset-0 min-h-[100dvh] z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 pt-[max(env(safe-area-inset-top),1rem)] pb-[max(env(safe-area-inset-bottom),1rem)] animate-fade-in">
             <div
               role="dialog"
               aria-modal="true"

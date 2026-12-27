@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sobjiwala-pwa-v6';
+const CACHE_NAME = 'sobjiwala-pwa-v7';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -65,12 +65,14 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept live API, Supabase, or auth calls
+  // Never intercept live API, Supabase, Realtime, auth, or the service worker script itself
   if (
     url.hostname.includes('supabase.co') ||
+    url.pathname === '/sw.js' ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/rest/') ||
-    url.pathname.startsWith('/auth/')
+    url.pathname.startsWith('/auth/') ||
+    url.pathname.startsWith('/realtime/')
   ) {
     return;
   }
@@ -159,4 +161,36 @@ self.addEventListener('fetch', (event) => {
       })
     );
   }
+});
+
+// Focus or open the installed Customer/Rider PWA when tapping an incoming call notification
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl =
+    (event.notification && event.notification.data && event.notification.data.url) || '/';
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        const clientPath = (() => {
+          try {
+            return new URL(client.url).pathname;
+          } catch {
+            return '';
+          }
+        })();
+        const matchesPortal =
+          targetUrl === '/rider'
+            ? clientPath.startsWith('/rider')
+            : !clientPath.startsWith('/rider') && !clientPath.startsWith('/admin');
+        if (matchesPortal && 'focus' in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
 });

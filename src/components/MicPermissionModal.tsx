@@ -220,7 +220,7 @@ export const MicPermissionModal: React.FC<MicPermissionModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[145] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
+      className="fixed inset-0 z-[210] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
       onClick={onClose}
     >
       <div
