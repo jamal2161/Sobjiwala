@@ -124,6 +124,8 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
   const ringTimeoutRef = useRef<number | null>(null);
   const durationTimerRef = useRef<number | null>(null);
   const ringtoneTimerRef = useRef<number | null>(null);
+  const notifPulseTimerRef = useRef<number | null>(null);
+  const activeNotifCallIdRef = useRef<string | null>(null);
   const ringAudioCtxRef = useRef<AudioContext | null>(null);
   const offerSentRef = useRef(false);
   const seenCallIdsRef = useRef<Set<string>>(new Set());
@@ -144,10 +146,100 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     setCallMeta(next);
   }, []);
 
+  const closeCallNotification = useCallback((callId?: string | null) => {
+    if (notifPulseTimerRef.current !== null) {
+      window.clearInterval(notifPulseTimerRef.current);
+      notifPulseTimerRef.current = null;
+    }
+    const targetId = callId || activeNotifCallIdRef.current;
+    if (activeNotifCallIdRef.current && (!callId || activeNotifCallIdRef.current === callId)) {
+      activeNotifCallIdRef.current = null;
+    }
+    if (!targetId || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.ready
+      .then((reg) => reg.getNotifications({ tag: `sobjiwala-call-${targetId}` }))
+      .then((list) => {
+        list.forEach((n) => n.close());
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const showIncomingCallNotification = useCallback(
+    (meta: { callId: string; orderNumber: string; displayName: string }) => {
+      if (
+        typeof window === 'undefined' ||
+        !('Notification' in window) ||
+        Notification.permission !== 'granted'
+      ) {
+        return;
+      }
+      const t = trRef.current;
+      const notifTitle = t(
+        `ইনকামিং অ্যাপ কল: ${meta.displayName}`,
+        `Incoming App Call: ${meta.displayName}`
+      );
+      const notifBody = t(
+        `অর্ডার ${meta.orderNumber || ''} — রিসিভ করতে ট্যাপ করুন।`,
+        `Order ${meta.orderNumber || ''} — tap to answer.`
+      );
+      const tag = `sobjiwala-call-${meta.callId}`;
+      const notifOptions: NotificationOptions & {
+        vibrate?: number[];
+        renotify?: boolean;
+        silent?: boolean;
+        actions?: Array<{ action: string; title: string }>;
+      } = {
+        body: notifBody,
+        tag,
+        requireInteraction: true,
+        renotify: true,
+        // Use the phone's own native OS notification/ringtone sound (never silenced)
+        silent: false,
+        icon: role === 'rider' ? '/rider-192x192.png' : '/pwa-192x192.png',
+        badge: role === 'rider' ? '/rider-192x192.png' : '/pwa-192x192.png',
+        vibrate: [500, 200, 500, 200, 500, 200, 500],
+        actions: [
+          { action: 'answer', title: t('রিসিভ করুন', 'Answer') },
+          { action: 'decline', title: t('কেটে দিন', 'Decline') },
+        ],
+        data: {
+          url: role === 'rider' ? '/rider' : '/',
+          callId: meta.callId,
+          type: 'incoming_call',
+        },
+      };
+
+      activeNotifCallIdRef.current = meta.callId;
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.ready
+          .then((reg) => reg.showNotification(notifTitle, notifOptions))
+          .catch(() => {
+            try {
+              new Notification(notifTitle, { body: notifBody, tag, silent: false });
+            } catch {
+              // ignore
+            }
+          });
+      } else {
+        try {
+          new Notification(notifTitle, { body: notifBody, tag, silent: false });
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [role]
+  );
+
   const stopRingtone = useCallback(() => {
     if (ringtoneTimerRef.current !== null) {
       window.clearInterval(ringtoneTimerRef.current);
       ringtoneTimerRef.current = null;
+    }
+    if (notifPulseTimerRef.current !== null) {
+      window.clearInterval(notifPulseTimerRef.current);
+      notifPulseTimerRef.current = null;
     }
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -166,6 +258,17 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     (kind: 'incoming' | 'outgoing') => {
       stopRingtone();
       const playBurst = () => {
+        // When minimized and OS notification permission is granted, let the phone's own
+        // system notification/ringtone sound play cleanly without a competing Web Audio beep.
+        if (
+          kind === 'incoming' &&
+          typeof document !== 'undefined' &&
+          document.visibilityState !== 'visible' &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          return;
+        }
         try {
           const AudioCtx =
             window.AudioContext ||
@@ -327,6 +430,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     (toastText?: string, tone: 'success' | 'error' | 'info' = 'info') => {
       activeAttemptRef.current += 1;
       stopRingtone();
+      closeCallNotification(callMetaRef.current?.callId);
       teardownRemoteGain();
       if (inviteIntervalRef.current !== null) {
         window.clearInterval(inviteIntervalRef.current);
@@ -380,7 +484,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       setPhaseSync('idle');
       if (toastText) onToastRef.current?.(toastText, tone);
     },
-    [setCallMetaSync, setPhaseSync, stopRingtone, teardownRemoteGain]
+    [closeCallNotification, setCallMetaSync, setPhaseSync, stopRingtone, teardownRemoteGain]
   );
 
   const startDurationTimer = useCallback(() => {
@@ -834,46 +938,32 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
         setPhaseSync('incoming');
         startRingtone('incoming');
 
-        // Show OS/PWA notification via Service Worker (required on Android installed PWAs) when hidden
-        if (
-          typeof window !== 'undefined' &&
-          'Notification' in window &&
-          Notification.permission === 'granted' &&
-          document.visibilityState !== 'visible'
-        ) {
-          const notifTitle = t(
-            `ইনকামিং অ্যাপ কল: ${displayName}`,
-            `Incoming App Call: ${displayName}`
-          );
-          const notifBody = t(
-            `অর্ডার ${orderNumber || orderRow.order_number || ''} — কল ধরতে অ্যাপ খুলুন।`,
-            `Order ${orderNumber || orderRow.order_number || ''} — open the app to answer.`
-          );
-          const notifOptions: NotificationOptions & { vibrate?: number[] } = {
-            body: notifBody,
-            tag: `sobjiwala-call-${callId}`,
-            requireInteraction: true,
-            icon: role === 'rider' ? '/rider-192x192.png' : '/pwa-192x192.png',
-            vibrate: [400, 150, 400, 150, 400],
-            data: { url: role === 'rider' ? '/rider' : '/' },
+        // When minimized/backgrounded, ring continuously using the phone's own native OS sound
+        // via Service Worker notification (with Answer / Decline buttons and vibration).
+        if (document.visibilityState !== 'visible') {
+          const notifPayload = {
+            callId,
+            orderNumber: orderNumber || String(orderRow.order_number ?? ''),
+            displayName,
           };
-          if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.ready
-              .then((reg) => reg.showNotification(notifTitle, notifOptions))
-              .catch(() => {
-                try {
-                  new Notification(notifTitle, { body: notifBody, tag: notifOptions.tag });
-                } catch {
-                  // ignore
-                }
-              });
-          } else {
-            try {
-              new Notification(notifTitle, { body: notifBody, tag: notifOptions.tag });
-            } catch {
-              // ignore
-            }
+          showIncomingCallNotification(notifPayload);
+          if (notifPulseTimerRef.current !== null) {
+            window.clearInterval(notifPulseTimerRef.current);
           }
+          notifPulseTimerRef.current = window.setInterval(() => {
+            if (
+              phaseRef.current !== 'incoming' ||
+              callMetaRef.current?.callId !== callId ||
+              document.visibilityState === 'visible'
+            ) {
+              if (notifPulseTimerRef.current !== null) {
+                window.clearInterval(notifPulseTimerRef.current);
+                notifPulseTimerRef.current = null;
+              }
+              return;
+            }
+            showIncomingCallNotification(notifPayload);
+          }, 5000);
         }
 
         ringTimeoutRef.current = window.setTimeout(() => {
@@ -920,7 +1010,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       supabase.removeChannel(inbox);
     };
-  }, [cleanupCall, inboxTick, role, sendSignalToInbox, setCallMetaSync, setPhaseSync, startRingtone, uid]);
+  }, [cleanupCall, inboxTick, role, sendSignalToInbox, setCallMetaSync, setPhaseSync, showIncomingCallNotification, startRingtone, uid]);
 
   const startOrderCall = useCallback(
     async (input: StartOrderCallInput) => {
@@ -1129,6 +1219,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     const meta = callMetaRef.current;
     if (!meta || phaseRef.current !== 'incoming') return;
     stopRingtone();
+    closeCallNotification(meta.callId);
     if (ringTimeoutRef.current !== null) {
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
@@ -1221,6 +1312,34 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
 
   const cleanupCallRef = useRef(cleanupCall);
   cleanupCallRef.current = cleanupCall;
+  const acceptCallRef = useRef(acceptIncomingCall);
+  acceptCallRef.current = acceptIncomingCall;
+  const declineCallRef = useRef(declineIncomingCall);
+  declineCallRef.current = declineIncomingCall;
+
+  // Handle Answer / Decline taps coming from minimized Service Worker incoming-call notifications
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | { type?: string; action?: string; callId?: string }
+        | null
+        | undefined;
+      if (!msg || msg.type !== 'SOBJIWALA_CALL_ACTION') return;
+      if (msg.callId && callMetaRef.current?.callId && callMetaRef.current.callId !== msg.callId) {
+        return;
+      }
+      if (msg.action === 'answer') {
+        void acceptCallRef.current();
+      } else if (msg.action === 'decline') {
+        declineCallRef.current();
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
 
   // Run cleanup ONLY when OrderCallProvider actually unmounts
   useEffect(() => {

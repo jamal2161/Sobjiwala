@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sobjiwala-pwa-v7';
+const CACHE_NAME = 'sobjiwala-pwa-v8';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -163,15 +163,59 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-// Focus or open the installed Customer/Rider PWA when tapping an incoming call notification
+// Handle background Web Push notifications (ready for full closed-app ringing when push server is configured)
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    try {
+      data = { body: event.data ? event.data.text() : '' };
+    } catch {
+      data = {};
+    }
+  }
+
+  const isCall = data.type === 'incoming_call';
+  const targetUrl = data.url || (data.role === 'rider' ? '/rider' : '/');
+  const title = data.title || (isCall ? 'ইনকামিং অ্যাপ কল' : 'সবজিওয়ালা');
+  const options = {
+    body: data.body || (isCall ? 'কল ধরতে ট্যাপ করুন।' : ''),
+    tag: data.tag || (isCall && data.callId ? `sobjiwala-call-${data.callId}` : 'sobjiwala-alert'),
+    icon: data.icon || (data.role === 'rider' ? '/rider-192x192.png' : '/pwa-192x192.png'),
+    badge: data.role === 'rider' ? '/rider-192x192.png' : '/pwa-192x192.png',
+    silent: false,
+    renotify: Boolean(isCall),
+    requireInteraction: Boolean(isCall),
+    vibrate: isCall ? [500, 200, 500, 200, 500, 200, 500] : [200, 100, 200],
+    actions: isCall
+      ? [
+          { action: 'answer', title: 'রিসিভ করুন' },
+          { action: 'decline', title: 'কেটে দিন' },
+        ]
+      : [],
+    data: {
+      url: targetUrl,
+      callId: data.callId || '',
+      orderId: data.orderId || '',
+      type: data.type || 'general',
+    },
+  };
+
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+// Focus or open the installed Customer/Rider PWA and forward Answer/Decline call actions
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl =
-    (event.notification && event.notification.data && event.notification.data.url) || '/';
+  const notifData = (event.notification && event.notification.data) || {};
+  const targetUrl = notifData.url || '/';
+  const callId = notifData.callId || '';
+  const clickedAction = event.action || 'open';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      for (const client of windowClients) {
+      const matchingClient = windowClients.find((client) => {
         const clientPath = (() => {
           try {
             return new URL(client.url).pathname;
@@ -179,16 +223,42 @@ self.addEventListener('notificationclick', (event) => {
             return '';
           }
         })();
-        const matchesPortal =
-          targetUrl === '/rider'
-            ? clientPath.startsWith('/rider')
-            : !clientPath.startsWith('/rider') && !clientPath.startsWith('/admin');
-        if (matchesPortal && 'focus' in client) {
-          return client.focus();
+        return targetUrl === '/rider'
+          ? clientPath.startsWith('/rider')
+          : !clientPath.startsWith('/rider') && !clientPath.startsWith('/admin');
+      });
+
+      // If user tapped Decline on the notification, tell the app to decline without pulling it forward
+      if (clickedAction === 'decline') {
+        if (matchingClient) {
+          matchingClient.postMessage({
+            type: 'SOBJIWALA_CALL_ACTION',
+            action: 'decline',
+            callId,
+          });
+        }
+        return undefined;
+      }
+
+      if (matchingClient) {
+        if (callId) {
+          matchingClient.postMessage({
+            type: 'SOBJIWALA_CALL_ACTION',
+            action: clickedAction === 'answer' ? 'answer' : 'open',
+            callId,
+          });
+        }
+        if ('focus' in matchingClient) {
+          return matchingClient.focus();
         }
       }
+
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
+        const openUrl =
+          callId && clickedAction === 'answer'
+            ? `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}callAction=answer&callId=${encodeURIComponent(callId)}`
+            : targetUrl;
+        return self.clients.openWindow(openUrl);
       }
       return undefined;
     })
