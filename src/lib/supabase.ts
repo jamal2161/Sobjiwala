@@ -709,18 +709,26 @@ export function buildCustomerIntroPayload(config: CustomerIntroConfig) {
 export function mapOrderMessageRow(row: Record<string, unknown>): OrderMessage {
   const role: OrderMessageSenderRole =
     row.sender_role === 'rider' ? 'rider' : 'customer';
+  const rawMessage = String(row.message ?? '');
+  const isMissed =
+    row.message_type === 'missed_call' ||
+    (rawMessage.startsWith('📞') &&
+      (rawMessage.includes('মিসড কল') || rawMessage.toLowerCase().includes('missed call')));
   return {
     id: String(row.id ?? ''),
     orderId: String(row.order_id ?? ''),
     senderId: String(row.sender_id ?? ''),
     senderRole: role,
     senderName: String(row.sender_name ?? ''),
-    message: String(row.message ?? ''),
+    message: rawMessage,
+    messageType: isMissed ? 'missed_call' : 'text',
+    readAt: (row.read_at as string | null) ?? null,
+    readBy: (row.read_by as string | null) ?? null,
     createdAt: (row.created_at as string | null) ?? null,
   };
 }
 
-export const SUPABASE_ORDER_MESSAGES_SQL = `-- Order-Scoped Customer <-> Rider Chat Migration SQL
+export const SUPABASE_ORDER_MESSAGES_SQL = `-- Order-Scoped Customer <-> Rider Chat Migration SQL (with Missed Call & Read Receipts)
 create table if not exists public.order_messages (
   id text primary key default gen_random_uuid()::text,
   order_id text not null references public.orders(id) on delete cascade,
@@ -728,14 +736,24 @@ create table if not exists public.order_messages (
   sender_role text not null check (sender_role in ('customer', 'rider')),
   sender_name text not null default '' check (char_length(sender_name) <= 100),
   message text not null check (char_length(btrim(message)) >= 1 and char_length(message) <= 600),
+  message_type text not null default 'text' check (message_type in ('text', 'missed_call')),
+  read_at timestamptz,
+  read_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
+
+alter table public.order_messages add column if not exists message_type text not null default 'text';
+alter table public.order_messages add column if not exists read_at timestamptz;
+alter table public.order_messages add column if not exists read_by uuid references auth.users(id) on delete set null;
 
 create index if not exists idx_order_messages_order_created
   on public.order_messages (order_id, created_at asc);
 
 create index if not exists idx_order_messages_sender_created
   on public.order_messages (sender_id, created_at desc);
+
+create index if not exists idx_order_messages_unread
+  on public.order_messages (order_id, sender_id) where read_at is null;
 
 create or replace function public.validate_order_message_insert()
 returns trigger
@@ -769,11 +787,14 @@ begin
   else
     raise exception 'Permission denied: only the customer and currently assigned rider can message';
   end if;
+  new.message_type := case when new.message_type = 'missed_call' then 'missed_call' else 'text' end;
   new.message := btrim(new.message);
   if char_length(new.message) < 1 then
     raise exception 'Message cannot be empty';
   end if;
   new.sender_name := left(coalesce(btrim(new.sender_name), ''), 100);
+  new.read_at := null;
+  new.read_by := null;
   new.created_at := now();
   return new;
 end;
@@ -783,6 +804,54 @@ drop trigger if exists trg_validate_order_message_insert on public.order_message
 create trigger trg_validate_order_message_insert
   before insert on public.order_messages
   for each row execute procedure public.validate_order_message_insert();
+
+create or replace function public.protect_order_message_updates()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  o record;
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+  if new.id is distinct from old.id
+     or new.order_id is distinct from old.order_id
+     or new.sender_id is distinct from old.sender_id
+     or new.sender_role is distinct from old.sender_role
+     or new.sender_name is distinct from old.sender_name
+     or new.message is distinct from old.message
+     or new.message_type is distinct from old.message_type
+     or new.created_at is distinct from old.created_at then
+    raise exception 'Permission denied: message content cannot be edited';
+  end if;
+  if auth.uid() = old.sender_id then
+    raise exception 'Permission denied: sender cannot mark own message as read';
+  end if;
+  select id, user_id, rider_id, status into o from public.orders where id = old.order_id;
+  if not found or o.rider_id is null or o.status not in ('accepted', 'on_the_way') then
+    raise exception 'Permission denied: order chat is not active';
+  end if;
+  if auth.uid() <> o.user_id and auth.uid() <> o.rider_id then
+    raise exception 'Permission denied: only order participants can mark messages as read';
+  end if;
+  if old.read_at is not null then
+    new.read_at := old.read_at;
+    new.read_by := old.read_by;
+  else
+    new.read_at := now();
+    new.read_by := auth.uid();
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_order_message_updates on public.order_messages;
+create trigger trg_protect_order_message_updates
+  before update on public.order_messages
+  for each row execute procedure public.protect_order_message_updates();
 
 alter table public.order_messages enable row level security;
 
@@ -819,6 +888,30 @@ create policy "order_messages_insert_active" on public.order_messages
     )
   );
 
+drop policy if exists "order_messages_mark_read_recipient" on public.order_messages;
+create policy "order_messages_mark_read_recipient" on public.order_messages
+  for update to authenticated
+  using (
+    sender_id <> auth.uid()
+    and exists (
+      select 1 from public.orders o
+      where o.id = order_messages.order_id
+        and o.rider_id is not null
+        and o.status in ('accepted', 'on_the_way')
+        and (o.user_id = auth.uid() or o.rider_id = auth.uid())
+    )
+  )
+  with check (
+    sender_id <> auth.uid()
+    and exists (
+      select 1 from public.orders o
+      where o.id = order_messages.order_id
+        and o.rider_id is not null
+        and o.status in ('accepted', 'on_the_way')
+        and (o.user_id = auth.uid() or o.rider_id = auth.uid())
+    )
+  );
+
 drop policy if exists "order_messages_delete_admin" on public.order_messages;
 create policy "order_messages_delete_admin" on public.order_messages
   for delete to authenticated
@@ -826,7 +919,11 @@ create policy "order_messages_delete_admin" on public.order_messages
 
 grant usage on schema public to authenticated, service_role;
 grant select, insert, delete on table public.order_messages to authenticated, service_role;
+grant update (read_at, read_by) on table public.order_messages to authenticated;
+grant update on table public.order_messages to service_role;
 grant execute on function public.is_admin() to authenticated, anon, service_role;
+
+alter table public.order_messages replica identity full;
 
 do $$
 begin

@@ -57,6 +57,7 @@ import { Toast, type ToastMessage, type ToastTone } from '../Toast';
 import { LogoutConfirmModal } from '../LogoutConfirmModal';
 import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
 import { OrderCallProvider } from '../../context/OrderCallContext';
+import { useOrderChatUnread } from '../../hooks/useOrderChatUnread';
 import { RiderProfileView } from './RiderProfileView';
 
 type RiderFilter = 'accepted' | 'on_the_way' | 'delivered' | 'cancelled';
@@ -130,6 +131,15 @@ export const RiderApp: React.FC = () => {
   const { alarmSettings } = useAlarmSettings(Boolean(authReady && uid));
   const alarmSettingsRef = useRef(alarmSettings);
   alarmSettingsRef.current = alarmSettings;
+
+  const activeChatOrderIds = useMemo(
+    () =>
+      orders
+        .filter((o) => o.riderId && (o.status === 'accepted' || o.status === 'on_the_way'))
+        .map((o) => o.id),
+    [orders]
+  );
+  const unreadByOrder = useOrderChatUnread(activeChatOrderIds, uid);
 
   // Rider can ONLY temporarily mute alerts locally (cannot change or upload tones)
   const [riderTempMuted, setRiderTempMuted] = useState(false);
@@ -1346,10 +1356,15 @@ export const RiderApp: React.FC = () => {
                                           },
                                         })
                                       }
-                                      className="min-h-[46px] rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm"
+                                      className="relative min-h-[46px] rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm"
                                     >
                                       <MessageSquareText className="w-4 h-4" />
                                       {tr('চ্যাট', 'Chat')}
+                                      {(unreadByOrder[order.id]?.total || 0) > 0 && (
+                                        <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow-sm">
+                                          {num(unreadByOrder[order.id].total)}
+                                        </span>
+                                      )}
                                     </button>
                                     <a
                                       href={buildWhatsAppLink(
@@ -1723,10 +1738,15 @@ export const RiderApp: React.FC = () => {
                             },
                           })
                         }
-                        className="min-h-[42px] rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm"
+                        className="relative min-h-[42px] rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm"
                       >
                         <MessageSquareText className="w-4 h-4" />
                         {tr('চ্যাট', 'Chat')}
+                        {(unreadByOrder[detailOrder.id]?.total || 0) > 0 && (
+                          <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow-sm">
+                            {num(unreadByOrder[detailOrder.id].total)}
+                          </span>
+                        )}
                       </button>
                       <a
                         href={buildWhatsAppLink(

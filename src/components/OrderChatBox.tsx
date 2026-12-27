@@ -1,7 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, Lock, MessageSquareText, Send } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCheck,
+  Copy,
+  Lock,
+  MessageSquareText,
+  PhoneMissed,
+  Send,
+} from 'lucide-react';
 import type { OrderMessage, OrderMessageSenderRole } from '../types';
 import {
+  isMissingColumnError,
   isPermissionDeniedError,
   isSchemaMissingError,
   mapOrderMessageRow,
@@ -10,6 +19,7 @@ import {
 } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { dispatchOrderChatRead } from '../hooks/useOrderChatUnread';
 
 export interface OrderChatContext {
   orderId: string;
@@ -45,11 +55,46 @@ export const OrderChatBox: React.FC<OrderChatBoxProps> = ({ chat, onToast }) => 
   const [messages, setMessages] = useState<OrderMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [schemaMissing, setSchemaMissing] = useState(false);
+  const [readReceiptsReady, setReadReceiptsReady] = useState(true);
   const [errorText, setErrorText] = useState('');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const markingReadRef = useRef(false);
+
+  const markIncomingAsRead = useCallback(async () => {
+    if (!uid || !chat.orderId || !chat.canSend || markingReadRef.current) return;
+    markingReadRef.current = true;
+    try {
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from('order_messages')
+        .update({ read_at: nowIso, read_by: uid })
+        .eq('order_id', chat.orderId)
+        .neq('sender_id', uid)
+        .is('read_at', null);
+
+      if (error) {
+        if (isMissingColumnError(error) || isSchemaMissingError(error)) {
+          setReadReceiptsReady(false);
+        }
+        return;
+      }
+
+      setReadReceiptsReady(true);
+      dispatchOrderChatRead(chat.orderId);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.senderId !== uid && !m.readAt
+            ? { ...m, readAt: m.readAt || nowIso, readBy: m.readBy || uid }
+            : m
+        )
+      );
+    } finally {
+      markingReadRef.current = false;
+    }
+  }, [chat.canSend, chat.orderId, uid]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -87,8 +132,16 @@ export const OrderChatBox: React.FC<OrderChatBoxProps> = ({ chat, onToast }) => 
         setLoading(false);
         return;
       }
-      setMessages((data || []).map((row) => mapOrderMessageRow(row as Record<string, unknown>)));
+      const mapped = (data || []).map((row) => mapOrderMessageRow(row as Record<string, unknown>));
+      setMessages(mapped);
       setLoading(false);
+
+      // Mark unread incoming messages as read immediately on opening chat
+      if (mapped.some((m) => m.senderId !== uid && !m.readAt)) {
+        void markIncomingAsRead();
+      } else {
+        dispatchOrderChatRead(chat.orderId);
+      }
     };
 
     void loadMessages();
@@ -111,6 +164,26 @@ export const OrderChatBox: React.FC<OrderChatBoxProps> = ({ chat, onToast }) => 
             if (prev.some((m) => m.id === incoming.id)) return prev;
             return [...prev, incoming];
           });
+          if (incoming.senderId !== uid) {
+            void markIncomingAsRead();
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'order_messages',
+          filter: `order_id=eq.${chat.orderId}`,
+        },
+        (payload) => {
+          const raw = payload.new as Record<string, unknown> | undefined;
+          if (!raw || !raw.id) return;
+          const updated = mapOrderMessageRow(raw);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m))
+          );
         }
       )
       .subscribe();
@@ -119,7 +192,7 @@ export const OrderChatBox: React.FC<OrderChatBoxProps> = ({ chat, onToast }) => 
       active = false;
       supabase.removeChannel(channel);
     };
-  }, [uid, chat.orderId]);
+  }, [uid, chat.orderId, markIncomingAsRead]);
 
   const sendMessage = async (rawText: string) => {
     const clean = rawText.trim().slice(0, 600);
@@ -217,6 +290,24 @@ export const OrderChatBox: React.FC<OrderChatBoxProps> = ({ chat, onToast }) => 
         </div>
       ) : (
         <>
+          {!readReceiptsReady && (
+            <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+              <span className="leading-snug">
+                {tr(
+                  'সিন টাইম ও মেসেজ কাউন্টার চালু করতে আপডেটেড SQL রান করুন।',
+                  'Run the updated SQL to enable Seen timestamps and unread badges.'
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopySql}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-700 text-white font-bold text-[10px]"
+              >
+                {copiedSql ? tr('কপি!', 'Copied') : tr('SQL কপি', 'Copy SQL')}
+              </button>
+            </div>
+          )}
+
           {/* Message list */}
           <div className="h-60 sm:h-64 overflow-y-auto overscroll-contain rounded-2xl bg-[#EFEAE2]/70 border border-slate-200/80 p-3 space-y-2">
             {loading ? (
@@ -239,6 +330,50 @@ export const OrderChatBox: React.FC<OrderChatBoxProps> = ({ chat, onToast }) => 
             ) : (
               messages.map((msg) => {
                 const isMine = msg.senderId === uid;
+                const isMissedCall = msg.messageType === 'missed_call';
+
+                if (isMissedCall) {
+                  const missedLabel = isMine
+                    ? tr(
+                        'আপনি কল দিয়েছিলেন — মিসড কল',
+                        'You called — missed call'
+                      )
+                    : msg.senderRole === 'rider'
+                    ? tr(
+                        'রাইডার কল দিয়েছিল — মিসড কল',
+                        'Rider called — missed call'
+                      )
+                    : tr(
+                        'কাস্টমার কল দিয়েছিল — মিসড কল',
+                        'Customer called — missed call'
+                      );
+
+                  return (
+                    <div key={msg.id} className="flex justify-center py-0.5">
+                      <div className="max-w-[92%] px-3.5 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 shadow-xs flex items-center gap-2.5 text-xs">
+                        <div className="w-7 h-7 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                          <PhoneMissed className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold leading-snug">{missedLabel}</p>
+                          <p className="text-[10px] text-rose-700/90 tabular-nums mt-0.5 flex items-center gap-1 flex-wrap">
+                            <span>{time(msg.createdAt)}</span>
+                            {isMine && msg.readAt && (
+                              <>
+                                <span>·</span>
+                                <span className="inline-flex items-center gap-0.5 font-semibold text-sky-700">
+                                  <CheckCheck className="w-3 h-3" />
+                                  {tr(`সিন ${time(msg.readAt)}`, `Seen ${time(msg.readAt)}`)}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={msg.id}
@@ -260,9 +395,22 @@ export const OrderChatBox: React.FC<OrderChatBoxProps> = ({ chat, onToast }) => 
                         </p>
                       )}
                       <p className="leading-snug">{msg.message}</p>
-                      <p className="text-[10px] text-[#54656F] text-right mt-1 tabular-nums">
-                        {time(msg.createdAt)}
-                      </p>
+                      <div className="flex items-center justify-end gap-1.5 mt-1 text-[10px] text-[#54656F] tabular-nums flex-wrap">
+                        <span>{time(msg.createdAt)}</span>
+                        {isMine && (
+                          msg.readAt ? (
+                            <span className="inline-flex items-center gap-0.5 font-bold text-sky-700">
+                              <CheckCheck className="w-3.5 h-3.5" />
+                              {tr(`সিন ${time(msg.readAt)}`, `Seen ${time(msg.readAt)}`)}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 text-[#54656F]/90">
+                              <Check className="w-3 h-3" />
+                              {tr('পাঠানো হয়েছে', 'Sent')}
+                            </span>
+                          )
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

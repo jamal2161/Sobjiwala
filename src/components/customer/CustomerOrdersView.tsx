@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Phone,
@@ -27,8 +27,10 @@ import {
 } from '../../types';
 import { buildWhatsAppLink } from '../../utils/bengali';
 import { supabase } from '../../lib/supabase';
+import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { useOrderChatUnread } from '../../hooks/useOrderChatUnread';
 import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
 
 interface CustomerOrdersViewProps {
@@ -57,12 +59,22 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
   onBack,
   onToast,
 }) => {
+  const { firebaseUser } = useAuth();
   const { tr, num, taka, qty, time, statusLabel, productName, slotLabel, reasonLabel } = useLanguage();
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [confirmCancelOrder, setConfirmCancelOrder] = useState<Order | null>(null);
   const [cancelReason, setCancelReason] = useState(() => tr('ভুল করে অর্ডার করেছি', 'Ordered by mistake'));
   const [callTarget, setCallTarget] = useState<CallTarget | null>(null);
   const [expandedOrderIds, setExpandedOrderIds] = useState<Set<string>>(() => new Set());
+
+  const activeChatOrderIds = useMemo(
+    () =>
+      orders
+        .filter((o) => o.riderId && (o.status === 'accepted' || o.status === 'on_the_way'))
+        .map((o) => o.id),
+    [orders]
+  );
+  const unreadByOrder = useOrderChatUnread(activeChatOrderIds, firebaseUser?.id);
 
   const toggleOrderDetails = (id: string) => {
     setExpandedOrderIds((prev) => {
@@ -317,75 +329,106 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
               )}
 
               {/* Assigned Rider Info (Call + Order-Scoped Chat ONLY when rider is assigned & active) */}
-              {order.riderId && order.riderName && (order.status === 'accepted' || order.status === 'on_the_way') && (
-                <div className="p-3.5 rounded-2xl bg-[#E8F5E9] border border-[#128C7E]/25 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-sm text-[#075E54] min-w-0">
-                    <Truck className="w-5 h-5 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="font-bold truncate">{tr('ডেলিভারি রাইডার', 'Delivery Rider')}: {order.riderName}</p>
-                      {order.riderPhone && (
-                        <p className="text-xs tabular-nums">{order.riderPhone}</p>
-                      )}
+              {order.riderId && order.riderName && (order.status === 'accepted' || order.status === 'on_the_way') && (() => {
+                const unread = unreadByOrder[order.id];
+                const totalUnread = unread?.total || 0;
+                const missedCount = unread?.missedCallCount || 0;
+                const textCount = unread?.textCount || 0;
+                return (
+                <div className="p-3.5 rounded-2xl bg-[#E8F5E9] border border-[#128C7E]/25 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-sm text-[#075E54] min-w-0">
+                      <Truck className="w-5 h-5 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="font-bold truncate">{tr('ডেলিভারি রাইডার', 'Delivery Rider')}: {order.riderName}</p>
+                        {order.riderPhone && (
+                          <p className="text-xs tabular-nums">{order.riderPhone}</p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCallTarget({
+                            name: order.riderName || tr('রাইডার', 'Rider'),
+                            roleLabel: tr('ডেলিভারি রাইডার', 'Delivery Rider'),
+                            phone: order.riderPhone || '',
+                            whatsapp: order.riderPhone || '',
+                            message: tr(
+                              `আসসালামু আলাইকুম ${order.riderName || ''}, আমার অর্ডার ${order.orderNumber} নিয়ে কথা বলতে চাই।`,
+                              `Assalamu Alaikum ${order.riderName || ''}, I would like to talk about order ${order.orderNumber}.`
+                            ),
+                            orderChat: {
+                              orderId: order.id,
+                              orderNumber: order.orderNumber,
+                              currentRole: 'customer',
+                              counterpartName: order.riderName || tr('রাইডার', 'Rider'),
+                              canSend: order.status === 'accepted' || order.status === 'on_the_way',
+                              initialTab: 'call',
+                            },
+                          })
+                        }
+                        className="min-h-[40px] px-3 rounded-xl bg-white hover:bg-slate-50 text-[#075E54] font-bold text-xs flex items-center gap-1.5 border border-[#128C7E]/20"
+                      >
+                        <Phone className="w-4 h-4" />
+                        {tr('কল', 'Call')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCallTarget({
+                            name: order.riderName || tr('রাইডার', 'Rider'),
+                            roleLabel: tr('ডেলিভারি রাইডার', 'Delivery Rider'),
+                            phone: order.riderPhone || '',
+                            whatsapp: order.riderPhone || '',
+                            message: tr(
+                              `আসসালামু আলাইকুম ${order.riderName || ''}, আমার অর্ডার ${order.orderNumber} নিয়ে কথা বলতে চাই।`,
+                              `Assalamu Alaikum ${order.riderName || ''}, I would like to talk about order ${order.orderNumber}.`
+                            ),
+                            orderChat: {
+                              orderId: order.id,
+                              orderNumber: order.orderNumber,
+                              currentRole: 'customer',
+                              counterpartName: order.riderName || tr('রাইডার', 'Rider'),
+                              canSend: order.status === 'accepted' || order.status === 'on_the_way',
+                              initialTab: 'chat',
+                            },
+                          })
+                        }
+                        className="relative min-h-[40px] px-3 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm"
+                      >
+                        <MessageSquareText className="w-4 h-4" />
+                        {tr('চ্যাট', 'Chat')}
+                        {totalUnread > 0 && (
+                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow-sm">
+                            {num(totalUnread)}
+                          </span>
+                        )}
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCallTarget({
-                          name: order.riderName || tr('রাইডার', 'Rider'),
-                          roleLabel: tr('ডেলিভারি রাইডার', 'Delivery Rider'),
-                          phone: order.riderPhone || '',
-                          whatsapp: order.riderPhone || '',
-                          message: tr(
-                            `আসসালামু আলাইকুম ${order.riderName || ''}, আমার অর্ডার ${order.orderNumber} নিয়ে কথা বলতে চাই।`,
-                            `Assalamu Alaikum ${order.riderName || ''}, I would like to talk about order ${order.orderNumber}.`
-                          ),
-                          orderChat: {
-                            orderId: order.id,
-                            orderNumber: order.orderNumber,
-                            currentRole: 'customer',
-                            counterpartName: order.riderName || tr('রাইডার', 'Rider'),
-                            canSend: order.status === 'accepted' || order.status === 'on_the_way',
-                            initialTab: 'call',
-                          },
-                        })
-                      }
-                      className="min-h-[40px] px-3 rounded-xl bg-white hover:bg-slate-50 text-[#075E54] font-bold text-xs flex items-center gap-1.5 border border-[#128C7E]/20"
-                    >
-                      <Phone className="w-4 h-4" />
-                      {tr('কল', 'Call')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCallTarget({
-                          name: order.riderName || tr('রাইডার', 'Rider'),
-                          roleLabel: tr('ডেলিভারি রাইডার', 'Delivery Rider'),
-                          phone: order.riderPhone || '',
-                          whatsapp: order.riderPhone || '',
-                          message: tr(
-                            `আসসালামু আলাইকুম ${order.riderName || ''}, আমার অর্ডার ${order.orderNumber} নিয়ে কথা বলতে চাই।`,
-                            `Assalamu Alaikum ${order.riderName || ''}, I would like to talk about order ${order.orderNumber}.`
-                          ),
-                          orderChat: {
-                            orderId: order.id,
-                            orderNumber: order.orderNumber,
-                            currentRole: 'customer',
-                            counterpartName: order.riderName || tr('রাইডার', 'Rider'),
-                            canSend: order.status === 'accepted' || order.status === 'on_the_way',
-                            initialTab: 'chat',
-                          },
-                        })
-                      }
-                      className="min-h-[40px] px-3 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm"
-                    >
-                      <MessageSquareText className="w-4 h-4" />
-                      {tr('চ্যাট', 'Chat')}
-                    </button>
-                  </div>
+                  {totalUnread > 0 && (
+                    <p className="text-[11px] font-bold text-[#075E54] bg-white/80 border border-[#128C7E]/20 rounded-xl px-3 py-1.5">
+                      {missedCount > 0 && textCount > 0
+                        ? tr(
+                            `${num(missedCount)}টি মিসড কল ও ${num(textCount)}টি নতুন মেসেজ আছে — চ্যাটে দেখুন।`,
+                            `${missedCount} missed call(s) & ${textCount} new message(s) — open Chat.`
+                          )
+                        : missedCount > 0
+                        ? tr(
+                            `রাইডার ${num(missedCount)} বার কল দিয়েছিল (মিসড কল) — চ্যাটে দেখুন।`,
+                            `Rider called ${missedCount} time(s) (missed) — open Chat.`
+                          )
+                        : tr(
+                            `রাইডারের কাছ থেকে ${num(textCount)}টি নতুন মেসেজ এসেছে — চ্যাটে দেখুন।`,
+                            `${textCount} new message(s) from Rider — open Chat.`
+                          )}
+                    </p>
+                  )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* Ordered Items */}
               <div className="bg-[#F6F8F7] rounded-2xl p-3.5 space-y-1.5 text-sm">

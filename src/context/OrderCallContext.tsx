@@ -18,7 +18,7 @@ import {
   Volume1,
   Volume2,
 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { isMissingColumnError, supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
 import { useLanguage } from './LanguageContext';
 import {
@@ -129,6 +129,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
   const ringAudioCtxRef = useRef<AudioContext | null>(null);
   const offerSentRef = useRef(false);
   const seenCallIdsRef = useRef<Set<string>>(new Set());
+  const loggedMissedCallIdsRef = useRef<Set<string>>(new Set());
   const activeAttemptRef = useRef(0);
   const [inboxTick, setInboxTick] = useState(0);
 
@@ -145,6 +146,46 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
     callMetaRef.current = next;
     setCallMeta(next);
   }, []);
+
+  /** Persist a missed-call entry inside the order chat (once per callId) */
+  const logMissedCallToChat = useCallback(
+    async (orderId: string, callId: string) => {
+      if (!uid || !orderId || !callId) return;
+      if (loggedMissedCallIdsRef.current.has(callId)) return;
+      loggedMissedCallIdsRef.current.add(callId);
+
+      const senderLabel = role === 'rider' ? 'রাইডার' : 'কাস্টমার';
+      const senderName = (profile?.name || senderLabel).trim().slice(0, 100);
+      const messageText =
+        role === 'rider'
+          ? '📞 রাইডার কল দিয়েছিল (মিসড কল)'
+          : '📞 কাস্টমার কল দিয়েছিল (মিসড কল)';
+
+      const { error } = await supabase.from('order_messages').insert({
+        order_id: orderId,
+        sender_id: uid,
+        sender_role: role,
+        sender_name: senderName,
+        message: messageText,
+        message_type: 'missed_call',
+      });
+
+      if (error && isMissingColumnError(error)) {
+        // Fallback before read-receipts migration adds message_type column
+        await supabase.from('order_messages').insert({
+          order_id: orderId,
+          sender_id: uid,
+          sender_role: role,
+          sender_name: senderName,
+          message: messageText,
+        });
+      }
+    },
+    [profile?.name, role, uid]
+  );
+
+  const logMissedCallRef = useRef(logMissedCallToChat);
+  logMissedCallRef.current = logMissedCallToChat;
 
   const closeCallNotification = useCallback((callId?: string | null) => {
     if (notifPulseTimerRef.current !== null) {
@@ -779,9 +820,17 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
           cleanupCall(trRef.current('কল শেষ হয়েছে।', 'Call ended.'), 'info');
         })
         .on('broadcast', { event: 'decline' }, () => {
+          const meta = callMetaRef.current;
+          if (isCaller && meta && phaseRef.current === 'outgoing') {
+            void logMissedCallRef.current(meta.orderId, meta.callId);
+          }
           cleanupCall(trRef.current('অন্য পাশ থেকে কল কেটে দেওয়া হয়েছে।', 'Call was declined.'), 'info');
         })
         .on('broadcast', { event: 'busy' }, () => {
+          const meta = callMetaRef.current;
+          if (isCaller && meta && phaseRef.current === 'outgoing') {
+            void logMissedCallRef.current(meta.orderId, meta.callId);
+          }
           cleanupCall(trRef.current('অন্য পাশ এখন অন্য একটি কলে ব্যস্ত।', 'User is busy on another call.'), 'info');
         });
 
@@ -977,6 +1026,10 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       })
       .on('broadcast', { event: 'busy' }, ({ payload }) => {
         if (payload?.callId && callMetaRef.current?.callId === payload.callId) {
+          const meta = callMetaRef.current;
+          if (phaseRef.current === 'outgoing' && meta) {
+            void logMissedCallRef.current(meta.orderId, meta.callId);
+          }
           cleanupCall(trRef.current('অন্য পাশ এখন অন্য একটি কলে ব্যস্ত।', 'User is busy on another call.'), 'info');
         }
       })
@@ -1192,10 +1245,11 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
       ringTimeoutRef.current = window.setTimeout(() => {
         if (phaseRef.current === 'outgoing') {
           void sendSignalToInbox(recipientUid, 'call_cancel', { callId, orderId: input.orderId });
+          void logMissedCallRef.current(input.orderId, callId);
           cleanupCall(
             trRef.current(
-              'কোনো সাড়া পাওয়া যায়নি — অন্য পাশের অ্যাপ খোলা না থাকলে অর্ডার চ্যাট বা ফোনে কল করুন।',
-              'No answer — if their app is closed, try Order Chat or phone call.'
+              'কোনো সাড়া পাওয়া যায়নি — চ্যাট বক্সে মিসড কল হিসেবে জানানো হয়েছে।',
+              'No answer — a missed call notice has been added to Order Chat.'
             ),
             'info'
           );
@@ -1286,6 +1340,7 @@ export const OrderCallProvider: React.FC<OrderCallProviderProps> = ({
           callId: meta.callId,
           orderId: meta.orderId,
         });
+        void logMissedCallRef.current(meta.orderId, meta.callId);
       }
       if (callTopicRef.current) {
         void sendCallEvent('hangup', { callId: meta.callId });

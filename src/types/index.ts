@@ -757,6 +757,7 @@ export const DEFAULT_CUSTOMER_INTRO: CustomerIntroConfig = {
 };
 
 export type OrderMessageSenderRole = 'customer' | 'rider';
+export type OrderMessageType = 'text' | 'missed_call';
 
 export interface OrderMessage {
   id: string;
@@ -765,6 +766,9 @@ export interface OrderMessage {
   senderRole: OrderMessageSenderRole;
   senderName: string;
   message: string;
+  messageType?: OrderMessageType;
+  readAt?: string | null;
+  readBy?: string | null;
   createdAt?: string | null;
 }
 
