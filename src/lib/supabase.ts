@@ -24,6 +24,7 @@ import {
   type PromoAd,
   type PromoHistoryEntry,
   type PromoTheme,
+  type PublicReviewItem,
   type ReferralRecord,
   type ReferralSettings,
   type ReferralStatus,
@@ -123,14 +124,18 @@ export const SUPABASE_FEEDBACK_SQL = `create table if not exists public.feedback
   subject text not null default '' check (char_length(subject) <= 120),
   message text not null check (char_length(message) >= 3 and char_length(message) <= 1000),
   status text not null default 'open' check (status in ('open', 'reviewed', 'resolved')),
+  is_hidden boolean not null default false,
   admin_reply text not null default '' check (char_length(admin_reply) <= 1000),
   replied_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
+alter table public.feedback add column if not exists is_hidden boolean not null default false;
+
 create index if not exists idx_feedback_user_created on public.feedback (user_id, created_at desc);
 create index if not exists idx_feedback_type_status on public.feedback (type, status, created_at desc);
+create index if not exists idx_feedback_public_reviews on public.feedback (type, is_hidden, created_at desc);
 
 create or replace function public.protect_feedback_updates()
 returns trigger
@@ -170,7 +175,7 @@ create policy "feedback_select_own_or_admin" on public.feedback
 drop policy if exists "feedback_insert_own" on public.feedback;
 create policy "feedback_insert_own" on public.feedback
   for insert to authenticated
-  with check (user_id = auth.uid() and status = 'open' and admin_reply = '');
+  with check (user_id = auth.uid() and status = 'open' and admin_reply = '' and coalesce(is_hidden, false) = false);
 
 drop policy if exists "feedback_update_admin" on public.feedback;
 create policy "feedback_update_admin" on public.feedback
@@ -183,10 +188,46 @@ create policy "feedback_delete_admin" on public.feedback
   for delete to authenticated
   using (public.is_admin());
 
+insert into public.settings (id, is_open, shop_name, phone, whatsapp, paid_delivery_charge, free_delivery_min_order, delivery_slots, price_step, reminder_minutes)
+values ('reviews_config', true, '__reviews_config__', '', '', 0, 0, '[]'::jsonb, 5, 10)
+on conflict (id) do nothing;
+
+create or replace function public.get_public_reviews()
+returns table (
+  id text,
+  customer_name text,
+  rating integer,
+  message text,
+  admin_reply text,
+  replied_at timestamptz,
+  created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    f.id,
+    f.customer_name,
+    f.rating,
+    f.message,
+    f.admin_reply,
+    f.replied_at,
+    f.created_at
+  from public.feedback f
+  where f.type = 'review'
+    and coalesce(f.is_hidden, false) = false
+    and coalesce((select s.is_open from public.settings s where s.id = 'reviews_config'), true) = true
+  order by f.created_at desc
+  limit 100;
+$$;
+
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on table public.feedback to authenticated, service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
 grant execute on function public.is_admin() to authenticated, anon, service_role;
+grant execute on function public.get_public_reviews() to authenticated, anon, service_role;
 
 do $$
 begin
@@ -195,6 +236,18 @@ begin
     where pubname = 'supabase_realtime' and tablename = 'feedback'
   ) then
     alter publication supabase_realtime add table public.feedback;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'orders'
+  ) then
+    alter publication supabase_realtime add table public.orders;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'settings'
+  ) then
+    alter publication supabase_realtime add table public.settings;
   end if;
 end $$;`;
 
@@ -543,10 +596,39 @@ export function mapFeedbackRow(row: Record<string, unknown>): FeedbackItem {
     subject: String(row.subject ?? ''),
     message: String(row.message ?? ''),
     status: statusVal,
+    isHidden: Boolean(row.is_hidden),
     adminReply: String(row.admin_reply ?? ''),
     repliedAt: (row.replied_at as string | null) ?? null,
     createdAt: (row.created_at as string | null) ?? null,
     updatedAt: (row.updated_at as string | null) ?? null,
+  };
+}
+
+export function mapPublicReviewRow(row: Record<string, unknown>): PublicReviewItem {
+  return {
+    id: String(row.id ?? ''),
+    customerName: String(row.customer_name ?? 'কাস্টমার'),
+    rating: Math.min(5, Math.max(1, Math.round(Number(row.rating ?? 5)))),
+    message: String(row.message ?? ''),
+    adminReply: String(row.admin_reply ?? ''),
+    repliedAt: (row.replied_at as string | null) ?? null,
+    createdAt: (row.created_at as string | null) ?? null,
+  };
+}
+
+export function buildReviewsConfigPayload(enabled: boolean) {
+  return {
+    id: 'reviews_config',
+    is_open: enabled,
+    shop_name: '__reviews_config__',
+    phone: '',
+    whatsapp: '',
+    paid_delivery_charge: 0,
+    free_delivery_min_order: 0,
+    delivery_slots: [],
+    price_step: 5,
+    reminder_minutes: 10,
+    updated_at: new Date().toISOString(),
   };
 }
 
@@ -886,6 +968,7 @@ export function mergeAllSettingsRows(
   const deliveryModesRow = rows.find((r) => r.id === 'delivery_modes');
   const policiesRow = rows.find((r) => r.id === 'policies');
   const areasRow = rows.find((r) => r.id === 'areas');
+  const reviewsConfigRow = rows.find((r) => r.id === 'reviews_config');
 
   let next = shopRow ? mapSettingsRow(shopRow) : { ...base };
   next = mergeLoyaltyMetaRow(next, loyaltyRow);
@@ -893,6 +976,13 @@ export function mergeAllSettingsRows(
   if (deliveryModesRow) next.deliveryModes = mapDeliveryModesRow(deliveryModesRow);
   if (policiesRow) next.policies = mapPoliciesRow(policiesRow);
   if (areasRow) next.areasConfig = mapAreasRow(areasRow);
+  if (reviewsConfigRow && typeof reviewsConfigRow.is_open === 'boolean') {
+    next.publicReviewsEnabled = reviewsConfigRow.is_open;
+  } else if (typeof base.publicReviewsEnabled === 'boolean') {
+    next.publicReviewsEnabled = base.publicReviewsEnabled;
+  } else {
+    next.publicReviewsEnabled = true;
+  }
   return next;
 }
 

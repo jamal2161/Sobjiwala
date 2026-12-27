@@ -3,6 +3,9 @@ import {
   ArrowLeft,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
+  Lock,
   Mail,
   MessageCircle,
   MessageSquareWarning,
@@ -22,7 +25,9 @@ import {
 } from '../../types';
 import { buildWhatsAppLink } from '../../utils/bengali';
 import {
+  buildReviewsConfigPayload,
   formatDisplayEmail,
+  isMissingColumnError,
   supabase,
   SUPABASE_FEEDBACK_SQL,
 } from '../../lib/supabase';
@@ -35,6 +40,8 @@ interface AdminFeedbackViewProps {
   orders: Order[];
   schemaError: string;
   initialSearch?: string;
+  publicReviewsEnabled?: boolean;
+  onPublicReviewsToggle?: (enabled: boolean) => void;
   onFeedbackChange?: React.Dispatch<React.SetStateAction<FeedbackItem[]>>;
   onRetry: () => void;
   onOpenOrders: () => void;
@@ -47,6 +54,8 @@ export const AdminFeedbackView: React.FC<AdminFeedbackViewProps> = ({
   orders,
   schemaError,
   initialSearch = '',
+  publicReviewsEnabled = true,
+  onPublicReviewsToggle,
   onFeedbackChange,
   onRetry,
   onOpenOrders,
@@ -58,6 +67,7 @@ export const AdminFeedbackView: React.FC<AdminFeedbackViewProps> = ({
   const [search, setSearch] = useState(initialSearch);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [togglingPublic, setTogglingPublic] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<FeedbackItem | null>(null);
 
   const orderCountByUser = useMemo(() => {
@@ -187,6 +197,80 @@ export const AdminFeedbackView: React.FC<AdminFeedbackViewProps> = ({
     }
   };
 
+  const handleTogglePublicReviews = async () => {
+    setTogglingPublic(true);
+    try {
+      const nextEnabled = !publicReviewsEnabled;
+      const { error } = await supabase
+        .from('settings')
+        .upsert(buildReviewsConfigPayload(nextEnabled));
+      if (error) throw error;
+      onPublicReviewsToggle?.(nextEnabled);
+      onToast(
+        nextEnabled
+          ? tr(
+              'পাবলিক রিভিউ চালু হয়েছে — সব কাস্টমার শুধু নাম, রেটিং ও লেখা দেখতে পারবে।',
+              'Public reviews ON — customers can see name, rating & text only.'
+            )
+          : tr(
+              'পাবলিক রিভিউ বন্ধ করা হয়েছে — এখন শুধু অ্যাডমিন দেখতে পারবে।',
+              'Public reviews OFF — only admin can view reviews now.'
+            ),
+        'info'
+      );
+    } catch (err) {
+      onToast(
+        (err as Error)?.message || tr('সেটিংস আপডেট করা যায়নি।', 'Could not update setting.'),
+        'error'
+      );
+    } finally {
+      setTogglingPublic(false);
+    }
+  };
+
+  const handleToggleHideReview = async (item: FeedbackItem) => {
+    setBusyId(item.id);
+    try {
+      const nextHidden = !Boolean(item.isHidden);
+      const { error } = await supabase
+        .from('feedback')
+        .update({
+          is_hidden: nextHidden,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', item.id);
+      if (error) {
+        if (isMissingColumnError(error)) {
+          onToast(
+            tr(
+              'রিভিউ লুকানোর কলামটি Supabase-এ এখনও নেই — উপরের "SQL কপি" বাটন থেকে SQL রান করুন।',
+              'Missing is_hidden column in Supabase — please run the updated SQL from Copy SQL.'
+            ),
+            'error'
+          );
+          return;
+        }
+        throw error;
+      }
+      onFeedbackChange?.((prev) =>
+        prev.map((f) => (f.id === item.id ? { ...f, isHidden: nextHidden } : f))
+      );
+      onToast(
+        nextHidden
+          ? tr('রিভিউটি কাস্টমারদের কাছ থেকে লুকানো হয়েছে।', 'Review hidden from customers.')
+          : tr('রিভিউটি আবার সবার জন্য প্রকাশ করা হয়েছে।', 'Review is now visible to customers.'),
+        'success'
+      );
+    } catch (err) {
+      onToast(
+        (err as Error)?.message || tr('রিভিউ আপডেট করা যায়নি।', 'Could not update review visibility.'),
+        'error'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return;
     const deletedId = deleteTarget.id;
@@ -226,12 +310,74 @@ export const AdminFeedbackView: React.FC<AdminFeedbackViewProps> = ({
             </h2>
             <p className="text-xs text-[#54656F]">
               {tr(
-                'কে রিভিউ বা অভিযোগ দিয়েছে তার নাম, ফোন, ইমেইল ও অর্ডার নম্বরসহ দেখুন',
-                'See who submitted each review or complaint with phone, email & order info'
+                'অভিযোগ সম্পূর্ণ প্রাইভেট (শুধু অ্যাডমিন দেখবে) • রিভিউ কাস্টমারদের দেখানো/লুকানো এখান থেকেই নিয়ন্ত্রণ করুন',
+                'Complaints are strictly private (admin only) • Control public review visibility here'
               )}
             </p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={handleCopySql}
+          className="min-h-[40px] px-3.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-[#075E54] text-xs font-bold flex items-center gap-1.5 shrink-0"
+        >
+          <Copy className="w-3.5 h-3.5" />
+          {tr('আপডেট SQL কপি', 'Copy SQL')}
+        </button>
+      </div>
+
+      {/* Global Public Reviews Visibility Toggle */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <div
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+              publicReviewsEnabled
+                ? 'bg-[#E8F5E9] text-[#075E54]'
+                : 'bg-slate-100 text-slate-500'
+            }`}
+          >
+            {publicReviewsEnabled ? <Eye className="w-5 h-5" /> : <EyeOff className="w-5 h-5" />}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm sm:text-base font-bold text-[#111B21]">
+                {tr('সব কাস্টমারকে পাবলিক রিভিউ দেখান', 'Show Public Reviews to all customers')}
+              </p>
+              <span
+                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg ${
+                  publicReviewsEnabled
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-slate-100 text-slate-600 border border-slate-200'
+                }`}
+              >
+                {publicReviewsEnabled ? tr('চালু আছে', 'ON') : tr('বন্ধ আছে', 'OFF')}
+              </span>
+            </div>
+            <p className="text-xs text-[#54656F] mt-0.5">
+              {tr(
+                'শুধু নাম, রেটিং ও রিভিউর লেখা দেখাবে — কারো ফোন বা ইমেইল দেখাবে না। অভিযোগ কখনোই পাবলিক হবে না।',
+                'Shows name, rating & text only — never phone or email. Complaints are always private.'
+              )}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={publicReviewsEnabled}
+          disabled={togglingPublic}
+          onClick={handleTogglePublicReviews}
+          className={`relative w-14 h-8 rounded-full transition-colors shrink-0 disabled:opacity-60 ${
+            publicReviewsEnabled ? 'bg-[#075E54]' : 'bg-slate-300'
+          }`}
+          aria-label={tr('পাবলিক রিভিউ চালু বা বন্ধ করুন', 'Toggle public reviews')}
+        >
+          <span
+            className={`absolute top-1 left-1 w-6 h-6 rounded-full bg-white shadow transition-transform ${
+              publicReviewsEnabled ? 'translate-x-6' : 'translate-x-0'
+            }`}
+          />
+        </button>
       </div>
 
       {/* Schema Migration Banner if public.feedback table isn't created yet */}
@@ -420,6 +566,20 @@ export const AdminFeedbackView: React.FC<AdminFeedbackViewProps> = ({
                   <span className={`text-xs font-bold px-2.5 py-0.5 rounded-lg border ${statusBadgeClass}`}>
                     {statusLabel}
                   </span>
+
+                  {!isReview && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
+                      <Lock className="w-3 h-3" />
+                      {tr('শুধু অ্যাডমিন', 'Admin only')}
+                    </span>
+                  )}
+
+                  {isReview && item.isHidden && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-slate-800 text-white">
+                      <EyeOff className="w-3 h-3" />
+                      {tr('লুকানো আছে', 'Hidden')}
+                    </span>
+                  )}
                 </div>
 
                 <span className="text-xs text-[#54656F]">{time(item.createdAt)}</span>
@@ -574,14 +734,40 @@ export const AdminFeedbackView: React.FC<AdminFeedbackViewProps> = ({
                       </button>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setDeleteTarget(item)}
-                    className="min-h-[38px] px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold flex items-center gap-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    {tr('মুছুন', 'Delete')}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isReview && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleToggleHideReview(item)}
+                        className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                          item.isHidden
+                            ? 'bg-[#E8F5E9] hover:bg-[#DCF8C6] text-[#075E54]'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {item.isHidden ? (
+                          <>
+                            <Eye className="w-3.5 h-3.5" />
+                            {tr('প্রকাশ করুন', 'Show')}
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5" />
+                            {tr('লুকান', 'Hide')}
+                          </>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(item)}
+                      className="min-h-[38px] px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {tr('মুছুন', 'Delete')}
+                    </button>
+                  </div>
                 </div>
               </div>
             </article>

@@ -89,6 +89,7 @@ import { CustomerReferView } from './CustomerReferView';
 import { FeedbackModal } from './FeedbackModal';
 import { LoyaltyPointsModal } from './LoyaltyWalletModal';
 import { PoliciesModal } from './PoliciesModal';
+import { CustomerSplashIntro } from './CustomerSplashIntro';
 import { Toast, type ToastMessage, type ToastTone } from '../Toast';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { PullToRefresh } from '../PullToRefresh';
@@ -135,6 +136,7 @@ export const CustomerApp: React.FC = () => {
   const [profileSection, setProfileSection] = useState<ProfileSection>('menu');
   const [activeMarket, setActiveMarket] = useState<MarketKey | null>(null);
   const [showPriceTable, setShowPriceTable] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -612,7 +614,7 @@ export const CustomerApp: React.FC = () => {
       const { data, error } = await supabase
         .from('settings')
         .select('*')
-        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas']);
+        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config']);
       if (!active || error || !data) return;
 
       const rows = data as Array<Record<string, unknown>>;
@@ -1133,6 +1135,12 @@ export const CustomerApp: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F6F8F7] flex flex-col">
+      {showSplash && (
+        <CustomerSplashIntro
+          shopName={shopNameText(settings.shopName)}
+          onFinish={() => setShowSplash(false)}
+        />
+      )}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
 
       {/* Top Sticky Bar — compact single row, brand + language toggle + persistent phone & WhatsApp */}

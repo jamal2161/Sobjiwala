@@ -1,10 +1,10 @@
 -- ============================================================================
--- সবজিওয়ালা (Sobjiwala) — Customer Reviews & Complaints Migration SQL
+-- সবজিওয়ালা (Sobjiwala) — Private Complaints & Public Reviews Migration SQL
 -- Supabase Dashboard → SQL Editor → New Query → এই পুরো কোডটি পেস্ট করে Run করুন
--- (আপনার আগের কোনো সবজি, কাস্টমার, রাইডার বা অর্ডারের ডাটা মুছবে না!)
+-- (আপনার আগের কোনো সবজি, কাস্টমার, রাইডার, রিভিউ বা অর্ডারের ডাটা মুছবে না!)
 -- ============================================================================
 
--- 1. Create public.feedback table (stores both reviews and complaints)
+-- 1. Create public.feedback table (stores both private complaints and reviews)
 create table if not exists public.feedback (
   id text primary key default gen_random_uuid()::text,
   type text not null check (type in ('review', 'complaint')),
@@ -21,15 +21,20 @@ create table if not exists public.feedback (
   subject text not null default '' check (char_length(subject) <= 120),
   message text not null check (char_length(message) >= 3 and char_length(message) <= 1000),
   status text not null default 'open' check (status in ('open', 'reviewed', 'resolved')),
+  is_hidden boolean not null default false,
   admin_reply text not null default '' check (char_length(admin_reply) <= 1000),
   replied_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
--- Helpful index for fast admin/customer queries
+-- Safe upgrade if public.feedback already existed without is_hidden
+alter table public.feedback add column if not exists is_hidden boolean not null default false;
+
+-- Helpful indexes for fast admin/customer queries
 create index if not exists idx_feedback_user_created on public.feedback (user_id, created_at desc);
 create index if not exists idx_feedback_type_status on public.feedback (type, status, created_at desc);
+create index if not exists idx_feedback_public_reviews on public.feedback (type, is_hidden, created_at desc);
 
 -- 2. Trigger to protect immutable fields & keep updated_at fresh
 create or replace function public.protect_feedback_updates()
@@ -63,10 +68,12 @@ create trigger trg_protect_feedback_updates
   before update on public.feedback
   for each row execute procedure public.protect_feedback_updates();
 
--- 3. Enable Row Level Security (RLS)
+-- 3. Enable strict Row Level Security (RLS) on public.feedback
 alter table public.feedback enable row level security;
 
--- Owner or Admin can read (protects customer phone, email & complaint text from other users)
+-- Owner or Admin ONLY on base table:
+--   • Complaints (type = 'complaint') can NEVER be read by other customers.
+--   • customer_phone, customer_email, order_id, order_number, user_id are NEVER exposed to other customers.
 drop policy if exists "feedback_select_own_or_admin" on public.feedback;
 create policy "feedback_select_own_or_admin" on public.feedback
   for select to authenticated
@@ -80,9 +87,10 @@ create policy "feedback_insert_own" on public.feedback
     user_id = auth.uid()
     and status = 'open'
     and admin_reply = ''
+    and coalesce(is_hidden, false) = false
   );
 
--- Only Admin can reply, change status, or delete
+-- Only Admin can reply, change status, hide/show, or delete
 drop policy if exists "feedback_update_admin" on public.feedback;
 create policy "feedback_update_admin" on public.feedback
   for update to authenticated
@@ -94,13 +102,51 @@ create policy "feedback_delete_admin" on public.feedback
   for delete to authenticated
   using (public.is_admin());
 
--- 4. Explicit grants (RLS strictly enforces row access)
+-- 4. Seed public reviews global toggle in public.settings (default ON)
+insert into public.settings (id, is_open, shop_name, phone, whatsapp, paid_delivery_charge, free_delivery_min_order, delivery_slots, price_step, reminder_minutes)
+values ('reviews_config', true, '__reviews_config__', '', '', 0, 0, '[]'::jsonb, 5, 10)
+on conflict (id) do nothing;
+
+-- 5. Safe Public Reviews RPC — returns ONLY non-PII fields for visible reviews when global toggle is ON
+create or replace function public.get_public_reviews()
+returns table (
+  id text,
+  customer_name text,
+  rating integer,
+  message text,
+  admin_reply text,
+  replied_at timestamptz,
+  created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    f.id,
+    f.customer_name,
+    f.rating,
+    f.message,
+    f.admin_reply,
+    f.replied_at,
+    f.created_at
+  from public.feedback f
+  where f.type = 'review'
+    and coalesce(f.is_hidden, false) = false
+    and coalesce((select s.is_open from public.settings s where s.id = 'reviews_config'), true) = true
+  order by f.created_at desc
+  limit 100;
+$$;
+
+-- 6. Explicit grants (RLS strictly enforces row access)
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on table public.feedback to authenticated, service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
 grant execute on function public.is_admin() to authenticated, anon, service_role;
+grant execute on function public.get_public_reviews() to authenticated, anon, service_role;
 
--- 5. Enable Supabase Realtime for live admin & customer updates
+-- 7. Enable Supabase Realtime on feedback & orders (instant <1s admin updates)
 do $$
 begin
   if not exists (
@@ -108,5 +154,17 @@ begin
     where pubname = 'supabase_realtime' and tablename = 'feedback'
   ) then
     alter publication supabase_realtime add table public.feedback;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'orders'
+  ) then
+    alter publication supabase_realtime add table public.orders;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'settings'
+  ) then
+    alter publication supabase_realtime add table public.settings;
   end if;
 end $$;

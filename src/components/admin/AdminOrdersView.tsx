@@ -91,13 +91,14 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
   const [detailMapOpen, setDetailMapOpen] = useState(false);
   const [memoOrder, setMemoOrder] = useState<{ order: Order; justAccepted?: boolean } | null>(null);
+  const [dispatchConfirmOrder, setDispatchConfirmOrder] = useState<Order | null>(null);
 
   const detailOrder = useMemo(
     () => (detailOrderId ? orders.find((o) => o.id === detailOrderId) ?? null : null),
     [detailOrderId, orders]
   );
 
-  useBodyScrollLock(Boolean(detailOrder || memoOrder));
+  useBodyScrollLock(Boolean(detailOrder || memoOrder || dispatchConfirmOrder));
 
   useEffect(() => {
     let active = true;
@@ -1172,7 +1173,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                     <button
                       type="button"
                       disabled={busyId === detailOrder.id}
-                      onClick={() => handleStatusUpdate(detailOrder, 'on_the_way')}
+                      onClick={() => setDispatchConfirmOrder(detailOrder)}
                       className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#128C7E] hover:bg-[#0e7468] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                     >
                       <Truck className="w-4 h-4" />
@@ -1259,6 +1260,65 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
           onToast={onToast}
         />
       )}
+
+      {/* Manual Dispatch Confirmation Popup */}
+      {dispatchConfirmOrder &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[150] bg-black/55 flex items-center justify-center p-4"
+            onClick={() => setDispatchConfirmOrder(null)}
+          >
+            <div
+              className="w-full max-w-sm bg-white rounded-3xl p-6 space-y-4 shadow-2xl animate-fade-in"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-teal-50 text-[#0f766e] flex items-center justify-center shrink-0">
+                  <Truck className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-lg font-bold text-[#111B21]">
+                    {tr('আপনি কি নিশ্চিত?', 'Are you sure?')}
+                  </h3>
+                  <p className="text-sm text-[#54656F] leading-snug">
+                    {tr(
+                      `অর্ডার ${dispatchConfirmOrder.orderNumber} (${dispatchConfirmOrder.customerName}) কি "ডেলিভারির পথে" হিসেবে আপডেট করতে চান?`,
+                      `Mark order ${dispatchConfirmOrder.orderNumber} (${dispatchConfirmOrder.customerName}) as "On the way"?`
+                    )}
+                  </p>
+                  {dispatchConfirmOrder.riderName && (
+                    <p className="text-xs font-semibold text-[#075E54]">
+                      {tr('রাইডার', 'Rider')}: {dispatchConfirmOrder.riderName}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDispatchConfirmOrder(null)}
+                  className="min-h-[46px] rounded-2xl bg-slate-100 hover:bg-slate-200 text-[#111B21] font-semibold text-sm"
+                >
+                  {tr('না / বাতিল', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === dispatchConfirmOrder.id}
+                  onClick={async () => {
+                    const target = dispatchConfirmOrder;
+                    setDispatchConfirmOrder(null);
+                    await handleStatusUpdate(target, 'on_the_way');
+                  }}
+                  className="min-h-[46px] rounded-2xl bg-[#128C7E] hover:bg-[#0e7468] text-white font-bold text-sm disabled:opacity-60"
+                >
+                  {tr('হ্যাঁ, পথে পাঠান', 'Sure, Dispatch')}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -116,6 +116,7 @@ export const AdminApp: React.FC = () => {
   const knownPendingIdsRef = useRef<Set<string> | null>(null);
   const knownFeedbackIdsRef = useRef<Set<string> | null>(null);
   const knownPendingCashIdsRef = useRef<Set<string> | null>(null);
+  const customerEmailMapRef = useRef<Record<string, string>>({});
 
   const showToast = (text: string, tone: ToastTone = 'success') => {
     setToast({ id: Date.now(), text, tone });
@@ -293,7 +294,7 @@ export const AdminApp: React.FC = () => {
       const { data, error } = await supabase
         .from('settings')
         .select('*')
-        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas']);
+        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config']);
       if (!active) return;
       if (error) {
         if (isPermissionDeniedError(error)) {
@@ -361,6 +362,7 @@ export const AdminApp: React.FC = () => {
         const email = formatDisplayEmail(String(row.email ?? ''));
         if (row.id && email) map[String(row.id)] = email;
       });
+      customerEmailMapRef.current = map;
       setCustomerEmailMap(map);
     };
 
@@ -445,10 +447,76 @@ export const AdminApp: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => {
         loadProducts();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        loadOrders(true);
-        loadCustomerEmails();
-        loadReferrals();
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders' }, (payload) => {
+        const raw = payload.new as Record<string, unknown> | undefined;
+        if (!raw || !raw.id) {
+          loadOrders(true);
+          return;
+        }
+        const incoming = mapOrderRow(raw);
+        setOrders((prev) => {
+          const exists = prev.some((o) => o.id === incoming.id);
+          const next = [incoming, ...prev.filter((o) => o.id !== incoming.id)];
+          if (!exists && incoming.status === 'pending') {
+            const seen = knownPendingIdsRef.current;
+            if (!seen || !seen.has(incoming.id)) {
+              const updated = new Set(seen || []);
+              updated.add(incoming.id);
+              knownPendingIdsRef.current = updated;
+              playNewOrderAlertSound();
+              const msg = tr(
+                `নতুন অর্ডার এসেছে! (${incoming.orderNumber} — ${taka(incoming.total)})`,
+                `New order received! (${incoming.orderNumber} — ${taka(incoming.total)})`
+              );
+              showToast(msg, 'info');
+              if ('Notification' in window && Notification.permission === 'granted') {
+                new Notification(tr('সবজিওয়ালা — নতুন অর্ডার!', 'Sobjiwala — New Order!'), { body: msg });
+              }
+            }
+          }
+          return next;
+        });
+        if (incoming.userId && !customerEmailMapRef.current[incoming.userId]) {
+          loadCustomerEmails();
+        }
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders' }, (payload) => {
+        const raw = payload.new as Record<string, unknown> | undefined;
+        if (!raw || !raw.id) {
+          loadOrders(false);
+          return;
+        }
+        const updated = mapOrderRow(raw);
+        if (knownPendingIdsRef.current) {
+          const nextSet = new Set(knownPendingIdsRef.current);
+          if (updated.status === 'pending') {
+            nextSet.add(updated.id);
+          } else {
+            nextSet.delete(updated.id);
+          }
+          knownPendingIdsRef.current = nextSet;
+        }
+        setOrders((prev) => {
+          const idx = prev.findIndex((o) => o.id === updated.id);
+          if (idx === -1) return [updated, ...prev];
+          const copy = [...prev];
+          copy[idx] = updated;
+          return copy;
+        });
+        if (updated.status === 'delivered' || updated.status === 'cancelled') {
+          loadReferrals();
+        }
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'orders' }, (payload) => {
+        const oldId = (payload.old as Record<string, unknown> | undefined)?.id;
+        if (!oldId) return;
+        const idStr = String(oldId);
+        if (knownPendingIdsRef.current) {
+          const nextSet = new Set(knownPendingIdsRef.current);
+          nextSet.delete(idStr);
+          knownPendingIdsRef.current = nextSet;
+        }
+        setOrders((prev) => prev.filter((o) => o.id !== idStr));
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, () => {
         loadSettings();
@@ -465,7 +533,11 @@ export const AdminApp: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'referrals' }, () => {
         loadReferrals();
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          loadOrders(false);
+        }
+      });
 
     const handleWakeSync = () => {
       if (document.visibilityState === 'visible') {
@@ -1280,6 +1352,10 @@ export const AdminApp: React.FC = () => {
             orders={orders}
             schemaError={feedbackSchemaError}
             initialSearch={feedbackSearchSeed}
+            publicReviewsEnabled={settings.publicReviewsEnabled !== false}
+            onPublicReviewsToggle={(enabled) =>
+              setSettings((prev) => ({ ...prev, publicReviewsEnabled: enabled }))
+            }
             onFeedbackChange={setFeedbackList}
             onRetry={() => setReloadTick((v) => v + 1)}
             onOpenOrders={() => openScreen('orders', 'feedback')}

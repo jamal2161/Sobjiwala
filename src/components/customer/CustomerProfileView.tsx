@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Phone,
   MessageCircle,
@@ -19,6 +19,9 @@ import {
   ChevronRight,
   Percent,
   Gift,
+  Mail,
+  MessageSquareQuote,
+  RefreshCw,
   User as UserIcon,
   Smartphone,
 } from 'lucide-react';
@@ -29,11 +32,17 @@ import {
   type FeedbackItem,
   type FeedbackType,
   type PolicyKey,
+  type PublicReviewItem,
   type SavedAddress,
   type ShopSettings,
 } from '../../types';
 import { buildWhatsAppLink } from '../../utils/bengali';
-import { buildAreasPayload, supabase } from '../../lib/supabase';
+import {
+  buildAreasPayload,
+  formatDisplayEmail,
+  mapPublicReviewRow,
+  supabase,
+} from '../../lib/supabase';
 import { DEFAULT_LAT, DEFAULT_LNG, LocationMap } from '../LocationMap';
 import { LogoutConfirmModal } from '../LogoutConfirmModal';
 import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
@@ -50,7 +59,14 @@ import {
   setCustomerNotifEnabled,
 } from '../../utils/pricing';
 
-export type ProfileSection = 'menu' | 'info' | 'addresses' | 'feedback' | 'app' | 'policies';
+export type ProfileSection =
+  | 'menu'
+  | 'info'
+  | 'addresses'
+  | 'feedback'
+  | 'public_reviews'
+  | 'app'
+  | 'policies';
 
 interface CustomerProfileViewProps {
   addresses: SavedAddress[];
@@ -91,7 +107,11 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
   };
   const [name, setName] = useState(profile?.name || '');
   const [phone, setPhone] = useState(profile?.phone || '');
+  const [email, setEmail] = useState(() => formatDisplayEmail(profile?.email));
   const [savingProfile, setSavingProfile] = useState(false);
+  const [publicReviews, setPublicReviews] = useState<PublicReviewItem[]>([]);
+  const [loadingPublicReviews, setLoadingPublicReviews] = useState(false);
+  const [publicReviewsError, setPublicReviewsError] = useState('');
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showShareQR, setShowShareQR] = useState(false);
   const [callTarget, setCallTarget] = useState<CallTarget | null>(null);
@@ -207,11 +227,53 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     setAddingAddr(true);
   };
 
+  const publicReviewsEnabled = settings.publicReviewsEnabled !== false;
+
+  const loadPublicReviews = async () => {
+    setLoadingPublicReviews(true);
+    setPublicReviewsError('');
+    try {
+      const { data, error } = await supabase.rpc('get_public_reviews');
+      if (error) throw error;
+      const rows = Array.isArray(data) ? data : [];
+      setPublicReviews(rows.map((r) => mapPublicReviewRow(r as Record<string, unknown>)));
+    } catch {
+      setPublicReviews([]);
+      setPublicReviewsError(
+        tr(
+          'পাবলিক রিভিউ এখন লোড করা যায়নি। অ্যাডমিন ডাটাবেস আপডেট করলে এখানে সবার রিভিউ দেখাবে।',
+          'Public reviews could not be loaded right now. Once the admin runs the SQL update, reviews will appear here.'
+        )
+      );
+    } finally {
+      setLoadingPublicReviews(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === 'public_reviews' && publicReviewsEnabled) {
+      void loadPublicReviews();
+    }
+  }, [activeSection, publicReviewsEnabled, feedbackList.length]);
+
+  useEffect(() => {
+    setEmail(formatDisplayEmail(profile?.email));
+  }, [profile?.email]);
+
+  const publicReviewStats = useMemo(() => {
+    const count = publicReviews.length;
+    const sum = publicReviews.reduce((acc, r) => acc + r.rating, 0);
+    return {
+      count,
+      avg: count > 0 ? Number((sum / count).toFixed(1)) : 0,
+    };
+  }, [publicReviews]);
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingProfile(true);
     try {
-      await updateOwnProfile(name, phone);
+      await updateOwnProfile(name, phone, email);
       onToast(tr('প্রোফাইল আপডেট হয়েছে।', 'Profile updated.'), 'success');
     } catch (err) {
       onToast((err as Error)?.message || tr('আপডেট করা যায়নি', 'Could not update'), 'error');
@@ -345,6 +407,7 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     info: tr('আমার তথ্য', 'My Info'),
     addresses: tr('সেভ করা ঠিকানা', 'Saved Addresses'),
     feedback: tr('রিভিউ ও অভিযোগ', 'Reviews & Complaints'),
+    public_reviews: tr('পাবলিক রিভিউ', 'Public Review'),
     app: tr('অ্যাপ ইনস্টল ও শেয়ার', 'Install & Share App'),
     policies: tr('শর্তাবলী ও নীতিমালা', 'Terms & Policies'),
   };
@@ -433,7 +496,7 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-[#111B21]">{tr('আমার তথ্য', 'My Info')}</p>
                   <p className="text-[11px] text-[#54656F] truncate">
-                    {tr('নাম, ছবি, মোবাইল ও এলাকা', 'Name, photo, phone & area')}
+                    {tr('নাম, ছবি, মোবাইল, জিমেইল ও এলাকা', 'Name, photo, phone, Gmail & area')}
                   </p>
                 </div>
               </div>
@@ -521,6 +584,30 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
                 <ChevronRight className="w-4 h-4 text-slate-400" />
               </div>
             </button>
+
+            {/* Public Reviews (shown only when enabled by Admin) */}
+            {publicReviewsEnabled && (
+              <button
+                type="button"
+                onClick={() => openSection('public_reviews')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F6F8F7] transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-xl bg-emerald-50 text-[#075E54] flex items-center justify-center shrink-0">
+                    <MessageSquareQuote className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#111B21]">
+                      {tr('পাবলিক রিভিউ', 'Public Review')}
+                    </p>
+                    <p className="text-[11px] text-[#54656F] truncate">
+                      {tr('সব কাস্টমারের রিভিউ ও রেটিং দেখুন', 'See ratings & reviews from customers')}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            )}
 
             {/* Order Notifications (Inline toggle) */}
             <div className="w-full px-4 py-3.5 flex items-center justify-between gap-3">
@@ -643,6 +730,141 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
         </div>
       )}
 
+      {/* ===== PUBLIC REVIEWS SUB-PAGE (Strictly NO phone/email/PII) ===== */}
+      {activeSection === 'public_reviews' && (
+        <div className="space-y-4">
+          {!publicReviewsEnabled ? (
+            <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-2">
+              <MessageSquareQuote className="w-9 h-9 text-slate-300 mx-auto" />
+              <p className="text-sm font-bold text-[#111B21]">
+                {tr('পাবলিক রিভিউ সাময়িকভাবে বন্ধ আছে', 'Public Reviews are currently hidden')}
+              </p>
+              <p className="text-xs text-[#54656F]">
+                {tr(
+                  'দোকানদার চাইলে আবার চালু করবেন। আপনি তবুও "রিভিউ ও অভিযোগ" থেকে মতামত পাঠাতে পারেন।',
+                  'The shop owner can re-enable this anytime. You can still submit feedback from Reviews & Complaints.'
+                )}
+              </p>
+            </div>
+          ) : (
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[#E8F5E9] text-[#075E54] flex items-center justify-center shrink-0">
+                    <Star className="w-6 h-6 fill-amber-400 text-amber-500" />
+                  </div>
+                  <div>
+                    <p className="text-lg font-extrabold text-[#111B21] tabular-nums leading-tight">
+                      {publicReviewStats.count > 0 ? `${num(publicReviewStats.avg)} / ৫` : tr('নতুন', 'New')}
+                    </p>
+                    <p className="text-xs text-[#54656F] tabular-nums">
+                      {tr(
+                        `মোট ${num(publicReviewStats.count)}টি পাবলিক রিভিউ`,
+                        `${num(publicReviewStats.count)} public review(s)`
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void loadPublicReviews()}
+                    aria-label={tr('রিফ্রেশ', 'Refresh')}
+                    className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-[#111B21] flex items-center justify-center"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingPublicReviews ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenFeedback('review')}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                    {tr('রিভিউ দিন', 'Write Review')}
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-[#54656F] bg-[#F6F8F7] border border-slate-200/80 rounded-2xl px-3.5 py-2.5">
+                {tr(
+                  'গোপনীয়তার স্বার্থে এখানে শুধু নাম, রেটিং ও রিভিউর লেখা দেখানো হয় — কারো মোবাইল নম্বর বা ব্যক্তিগত তথ্য দেখানো হয় না। অভিযোগ সম্পূর্ণ গোপন থাকে।',
+                  'For privacy, only names, ratings, and review text are shown here — never phone numbers or personal details. Complaints stay strictly private.'
+                )}
+              </p>
+
+              {publicReviewsError ? (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  {publicReviewsError}
+                </div>
+              ) : loadingPublicReviews && publicReviews.length === 0 ? (
+                <p className="text-sm text-[#54656F] text-center py-6">
+                  {tr('রিভিউ লোড হচ্ছে...', 'Loading reviews...')}
+                </p>
+              ) : publicReviews.length === 0 ? (
+                <div className="text-center py-8 space-y-1.5">
+                  <p className="text-sm font-bold text-[#111B21]">
+                    {tr('এখনও কোনো পাবলিক রিভিউ নেই', 'No public reviews yet')}
+                  </p>
+                  <p className="text-xs text-[#54656F]">
+                    {tr('আপনার অভিজ্ঞতা লিখে প্রথম রিভিউ দিন!', 'Be the first to share your experience!')}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {publicReviews.map((rev) => (
+                    <article
+                      key={rev.id}
+                      className="p-4 rounded-2xl bg-[#F6F8F7] border border-slate-200/90 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-8 h-8 rounded-full bg-[#075E54] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                            {(rev.customerName || 'ক').trim().charAt(0)}
+                          </span>
+                          <p className="text-sm font-bold text-[#111B21] truncate">
+                            {rev.customerName}
+                          </p>
+                        </div>
+                        <span className="inline-flex items-center gap-0.5 shrink-0">
+                          {[1, 2, 3, 4, 5].map((s) => (
+                            <Star
+                              key={s}
+                              className={`w-3.5 h-3.5 ${
+                                s <= rev.rating
+                                  ? 'fill-amber-400 text-amber-400'
+                                  : 'text-slate-300'
+                              }`}
+                            />
+                          ))}
+                        </span>
+                      </div>
+
+                      <p className="text-sm text-[#111B21] leading-relaxed whitespace-pre-line">
+                        {rev.message}
+                      </p>
+
+                      <p className="text-[11px] text-[#54656F]">{time(rev.createdAt)}</p>
+
+                      {rev.adminReply && (
+                        <div className="p-3 rounded-xl bg-white border border-[#128C7E]/25 space-y-1">
+                          <p className="text-[11px] font-bold text-[#075E54] flex items-center gap-1">
+                            <Store className="w-3.5 h-3.5" />
+                            {tr('দোকানদারের উত্তর', 'Shopkeeper Reply')}
+                          </p>
+                          <p className="text-xs text-[#111B21] leading-snug whitespace-pre-line">
+                            {rev.adminReply}
+                          </p>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ===== MY INFO SUB-PAGE ===== */}
       {activeSection === 'info' && (
         <div className="space-y-4">
@@ -672,6 +894,48 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
                   className="w-full min-h-[46px] px-4 rounded-2xl border border-slate-300 text-base tabular-nums"
                 />
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-sm font-semibold text-[#111B21] flex items-center gap-1.5">
+                <Mail className="w-4 h-4 text-[#075E54]" />
+                {tr('জিমেইল / ইমেইল', 'Gmail / Email')}
+                <span className="text-xs font-normal text-[#54656F]">{tr('(ঐচ্ছিক)', '(optional)')}</span>
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@gmail.com"
+                className="w-full min-h-[46px] px-4 rounded-2xl border border-slate-300 text-base"
+              />
+              <p className="text-[11px] text-[#54656F]">
+                {tr(
+                  'যোগাযোগের জন্য জিমেইল যোগ বা আপডেট করতে পারেন। লগইন সবসময় মোবাইল নম্বর দিয়েই হবে।',
+                  'Add or update your Gmail for contact only. Login always uses your mobile number.'
+                )}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-sm font-semibold text-[#111B21] flex items-center gap-1.5">
+                <Mail className="w-4 h-4 text-[#075E54]" />
+                {tr('জিমেইল / ইমেইল', 'Gmail / Email')}
+                <span className="text-xs font-normal text-[#54656F]">{tr('(ঐচ্ছিক)', '(optional)')}</span>
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@gmail.com"
+                className="w-full min-h-[46px] px-4 rounded-2xl border border-slate-300 text-base"
+              />
+              <p className="text-[11px] text-[#54656F]">
+                {tr(
+                  'যোগাযোগের জন্য জিমেইল যোগ বা আপডেট করতে পারেন। লগইন সবসময় মোবাইল নম্বর দিয়েই হবে।',
+                  'Add or update your Gmail for contact only. Login always uses your mobile number.'
+                )}
+              </p>
             </div>
 
             <button

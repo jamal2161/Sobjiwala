@@ -184,6 +184,7 @@ export interface ShopSettings {
   deliveryModes: DeliveryMode[];
   policies: PoliciesConfig;
   areasConfig: AreasConfig;
+  publicReviewsEnabled?: boolean;
   lastPriceUpdateAt?: string | null;
   updatedAt?: string | null;
 }
@@ -489,6 +490,7 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'updatedAt' | 'lastPriceUpdate
     userAreaMap: {},
     allowUnassignedDiscount: false,
   },
+  publicReviewsEnabled: true,
 };
 
 export interface DeliveryMode {
@@ -642,10 +644,21 @@ export interface FeedbackItem {
   subject: string;
   message: string;
   status: FeedbackStatus;
+  isHidden?: boolean;
   adminReply: string;
   repliedAt?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
+}
+
+export interface PublicReviewItem {
+  id: string;
+  customerName: string;
+  rating: number;
+  message: string;
+  adminReply: string;
+  repliedAt?: string | null;
+  createdAt?: string | null;
 }
 
 export const COMPLAINT_SUBJECTS: Array<{ key: string; bn: string; en: string }> = [

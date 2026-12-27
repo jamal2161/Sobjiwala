@@ -46,7 +46,7 @@ interface AuthContextValue {
   dismissPasswordRecovery: () => void;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
-  updateOwnProfile: (name: string, phone: string) => Promise<void>;
+  updateOwnProfile: (name: string, phone: string, email?: string) => Promise<void>;
   updateOwnAvatar: (avatarUrl: string) => Promise<{ syncedToDb: boolean }>;
 }
 
@@ -510,29 +510,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginCustomerPhone = async (emailOrPhone: string, password: string) => {
     setAuthWarning('');
     const raw = emailOrPhone.trim();
-    const isEmail = raw.includes('@');
+    if (raw.includes('@')) {
+      throw new Error(
+        getSavedLang() === 'en'
+          ? 'Gmail/Email login is disabled for customers. Please sign in with your mobile number.'
+          : 'কাস্টমার লগইনে জিমেইল/ইমেইল ব্যবহার করা যাবে না। অনুগ্রহ করে আপনার মোবাইল নম্বর দিয়ে লগইন করুন।'
+      );
+    }
 
-    let authResult;
-    let fallbackDigits = '';
-
-    if (isEmail) {
-      const authEmail = raw.toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authEmail)) {
-        throw new Error('সঠিক ইমেইল ঠিকানা দিন (যেমন you@gmail.com)');
-      }
-    } else {
-      const digits = cleanPhoneDigits(raw);
-      if (digits.length < 10) {
-        throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন ০১৭xxxxxxxx)');
-      }
-      fallbackDigits = digits;
+    const digits = cleanPhoneDigits(raw);
+    if (digits.length < 10) {
+      throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন ০১৭xxxxxxxx)');
     }
 
     validatingLoginRef.current = true;
     try {
-      authResult = isEmail
-        ? await supabase.auth.signInWithPassword({ email: raw.toLowerCase(), password })
-        : await supabase.auth.signInWithPassword({ phone: toBdE164Phone(fallbackDigits), password });
+      const authResult = await supabase.auth.signInWithPassword({
+        phone: toBdE164Phone(digits),
+        password,
+      });
 
       if (authResult.error) throw new Error(mapSupabaseAuthError(authResult.error));
       if (authResult.data.user) {
@@ -543,7 +539,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setProfile(null);
           throw new Error(getRoleMismatchMessage('customer', role));
         }
-        await loadOrCreateProfile(authResult.data.user, undefined, fallbackDigits || undefined);
+        await loadOrCreateProfile(authResult.data.user, undefined, digits);
         setUser(authResult.data.user);
       }
     } finally {
@@ -756,23 +752,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const updateOwnProfile = async (name: string, phone: string) => {
+  const updateOwnProfile = async (name: string, phone: string, email?: string) => {
     if (!user || !profile) return;
     const cleanName = name.trim().slice(0, 100);
     const cleanPhone = cleanPhoneDigits(phone).slice(0, 20);
     if (!cleanName) throw new Error('নাম খালি রাখা যাবে না');
 
+    const updatePayload: Record<string, unknown> = {
+      name: cleanName,
+      phone: cleanPhone,
+      updated_at: new Date().toISOString(),
+    };
+
+    let nextEmail = profile.email;
+    if (email !== undefined) {
+      const cleanEmail = email.trim().toLowerCase().slice(0, 120);
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error(
+          getSavedLang() === 'en'
+            ? 'Please enter a valid Gmail/email address.'
+            : 'সঠিক জিমেইল / ইমেইল ঠিকানা দিন (যেমন name@gmail.com)।'
+        );
+      }
+      updatePayload.email = cleanEmail;
+      nextEmail = cleanEmail;
+    }
+
     const { error } = await supabase
       .from('profiles')
-      .update({
-        name: cleanName,
-        phone: cleanPhone,
-        updated_at: new Date().toISOString(),
-      })
+      .update(updatePayload)
       .eq('id', user.id);
 
     if (error) throw new Error(error.message);
-    setProfile({ ...profile, name: cleanName, phone: cleanPhone });
+    setProfile({ ...profile, name: cleanName, phone: cleanPhone, email: nextEmail });
   };
 
   const updateOwnAvatar = async (avatarUrl: string): Promise<{ syncedToDb: boolean }> => {
