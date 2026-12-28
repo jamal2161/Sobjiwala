@@ -27,6 +27,9 @@ import {
   BellOff,
   Clock,
   FileText,
+  Heart,
+  CalendarSync,
+  ListChecks,
 } from 'lucide-react';
 import {
   DEFAULT_COMBOS,
@@ -37,6 +40,7 @@ import {
   MARKET_MAP,
   MARKETS,
   getProductMarket,
+  type AutoBasketItem,
   type CartItem,
   type ComboPackage,
   type ComboSlug,
@@ -90,6 +94,8 @@ import { FeedbackModal } from './FeedbackModal';
 import { LoyaltyPointsModal } from './LoyaltyWalletModal';
 import { PoliciesModal } from './PoliciesModal';
 import { CustomerSplashIntro } from './CustomerSplashIntro';
+import { QuickListOrderModal } from './QuickListOrderModal';
+import { CustomerAutoBasketView } from './CustomerAutoBasketView';
 import { Toast, type ToastMessage, type ToastTone } from '../Toast';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { PullToRefresh } from '../PullToRefresh';
@@ -113,6 +119,7 @@ import {
   setCustomerNotifEnabled,
   showCustomerPushNotification,
 } from '../../utils/pricing';
+import { loadFavorites, saveFavorites } from '../../utils/commerce';
 
 type CustomerTab = 'shop' | 'cart' | 'orders' | 'refer' | 'profile';
 
@@ -199,11 +206,32 @@ export const CustomerApp: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<'all' | VegCategory>('all');
-  const [pickerProduct, setPickerProduct] = useState<{ product: Product; initialQty?: number } | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavorites(uid));
+  const [showOnlyFavorites, setShowOnlyFavorites] = useState(false);
+  const [showQuickListModal, setShowQuickListModal] = useState(false);
+  const [showAutoBaskets, setShowAutoBaskets] = useState(false);
+  const [pickerProduct, setPickerProduct] = useState<{
+    product: Product;
+    initialQty?: number;
+    initialPrepNote?: string;
+  } | null>(null);
   const [callTarget, setCallTarget] = useState<CallTarget | null>(null);
   const [policyModalKey, setPolicyModalKey] = useState<PolicyKey | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  useEffect(() => {
+    setFavoriteIds(loadFavorites(uid));
+  }, [uid]);
+
+  const toggleFavorite = (productId: string) => {
+    setFavoriteIds((prev) => {
+      const exists = prev.includes(productId);
+      const next = exists ? prev.filter((id) => id !== productId) : [productId, ...prev];
+      saveFavorites(next, uid);
+      return next;
+    });
+  };
   const prevOrderStatusRef = useRef<Map<string, OrderStatus>>(new Map());
   const prevPromoVersionRef = useRef<number | null>(null);
   const entryPromoShownRef = useRef(false);
@@ -335,22 +363,26 @@ export const CustomerApp: React.FC = () => {
                     ? `profile:${profileSection}`
                     : tab === 'shop' && activeMarket
                       ? `market:${activeMarket}`
-                      : tab === 'shop' && showPriceTable
-                        ? 'sub:prices'
-                        : tab === 'shop' && search.trim().length > 0
-                          ? 'sub:search'
-                          : tab !== 'shop'
-                            ? `tab:${tab}`
-                            : 'home';
+                      : tab === 'shop' && showOnlyFavorites
+                        ? 'sub:favorites'
+                        : tab === 'shop' && showPriceTable
+                          ? 'sub:prices'
+                          : tab === 'shop' && search.trim().length > 0
+                            ? 'sub:search'
+                            : tab !== 'shop'
+                              ? `tab:${tab}`
+                              : 'home';
 
   const viewKey =
     tab === 'profile'
       ? `profile:${profileSection}`
       : tab === 'shop' && activeMarket
         ? `market:${activeMarket}`
-        : tab === 'shop' && showPriceTable
-          ? 'prices'
-          : `tab:${tab}`;
+        : tab === 'shop' && showOnlyFavorites
+          ? 'favorites'
+          : tab === 'shop' && showPriceTable
+            ? 'prices'
+            : `tab:${tab}`;
 
   const historyDepthRef = useRef(0);
   const lastNavKeyRef = useRef(currentNavKey);
@@ -402,10 +434,11 @@ export const CustomerApp: React.FC = () => {
 
   const switchMainTab = (next: CustomerTab) => {
     if (next === tab) {
-      if (next === 'shop' && (activeMarket || showPriceTable)) {
+      if (next === 'shop' && (activeMarket || showPriceTable || showOnlyFavorites)) {
         snapshotAndNavigate(() => {
           setActiveMarket(null);
           setShowPriceTable(false);
+          setShowOnlyFavorites(false);
         }, true);
       } else if (next === 'profile' && profileSection !== 'menu') {
         openProfileSection('menu');
@@ -417,6 +450,7 @@ export const CustomerApp: React.FC = () => {
       if (next === 'shop') {
         setActiveMarket(null);
         setShowPriceTable(false);
+        setShowOnlyFavorites(false);
       } else if (next === 'profile') {
         setProfileSection('menu');
       }
@@ -428,6 +462,7 @@ export const CustomerApp: React.FC = () => {
     tab,
     profileSection,
     activeMarket,
+    showOnlyFavorites,
     showPriceTable,
     search,
     showNotifSheet,
@@ -447,6 +482,7 @@ export const CustomerApp: React.FC = () => {
     tab,
     profileSection,
     activeMarket,
+    showOnlyFavorites,
     showPriceTable,
     search,
     showNotifSheet,
@@ -495,6 +531,10 @@ export const CustomerApp: React.FC = () => {
       setActiveMarket(null);
       setCategory('all');
       setSearch('');
+    } else if (s.tab === 'shop' && s.showOnlyFavorites) {
+      shouldRestoreScrollRef.current = true;
+      suppressSaveUntilRef.current = Date.now() + 240;
+      setShowOnlyFavorites(false);
     } else if (s.tab === 'shop' && s.showPriceTable) {
       shouldRestoreScrollRef.current = true;
       suppressSaveUntilRef.current = Date.now() + 240;
@@ -634,7 +674,7 @@ export const CustomerApp: React.FC = () => {
       const { data, error } = await supabase
         .from('settings')
         .select('*')
-        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config', 'customer_intro']);
+        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config', 'customer_intro', 'coupons']);
       if (!active || error || !data) return;
 
       const rows = data as Array<Record<string, unknown>>;
@@ -907,6 +947,7 @@ export const CustomerApp: React.FC = () => {
     const q = search.trim().toLowerCase();
     return products
       .filter((p) => !p.isHidden)
+      .filter((p) => (showOnlyFavorites ? favoriteIds.includes(p.id) : true))
       .filter((p) => (activeMarket ? getProductMarket(p) === activeMarket : true))
       .filter((p) =>
         activeMarket === 'veg' && category !== 'all' ? p.category === category : true
@@ -922,7 +963,7 @@ export const CustomerApp: React.FC = () => {
           getEnglishMarketLabel(mk)
         );
       });
-  }, [products, activeMarket, category, search]);
+  }, [products, activeMarket, category, search, showOnlyFavorites, favoriteIds]);
 
   const cartQtyMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -966,7 +1007,7 @@ export const CustomerApp: React.FC = () => {
     };
   }, [cart.length, cartComboSummary, settings.loyaltyEarnSpendUnit, settings.loyaltyEarnPoints]);
 
-  const setItemInCart = (product: Product, qty: number) => {
+  const setItemInCart = (product: Product, qty: number, prepNote?: string) => {
     const effectivePrice = getProductDiscount(product, settings, discOpts).finalPrice;
     if (qty <= 0) {
       setCart((prev) => prev.filter((c) => c.productId !== product.id));
@@ -977,7 +1018,14 @@ export const CustomerApp: React.FC = () => {
       if (exists) {
         return prev.map((c) =>
           c.productId === product.id
-            ? { ...c, qty, price: effectivePrice, name: product.name, imageUrl: product.imageUrl }
+            ? {
+                ...c,
+                qty,
+                price: effectivePrice,
+                name: product.name,
+                imageUrl: product.imageUrl,
+                prepNote: prepNote !== undefined ? prepNote : c.prepNote,
+              }
             : c
         );
       }
@@ -991,6 +1039,7 @@ export const CustomerApp: React.FC = () => {
           price: effectivePrice,
           imageUrl: product.imageUrl,
           iconKey: product.iconKey,
+          ...(prepNote ? { prepNote } : {}),
         },
       ];
     });
@@ -1097,6 +1146,7 @@ export const CustomerApp: React.FC = () => {
           price: getProductDiscount(live, settings, discOpts).finalPrice,
           imageUrl: live.imageUrl,
           iconKey: live.iconKey,
+          ...(item.prepNote ? { prepNote: item.prepNote } : {}),
         });
       } else {
         skipped++;
@@ -1159,12 +1209,37 @@ export const CustomerApp: React.FC = () => {
 
   const canSeeReferral =
     referralAvailable && referralSettings.isVisibleToCustomers && !profile?.referralHidden;
+  const showQuickListFeature = settings.quickListEnabled !== false;
+  const showAutoBasketFeature = settings.autoBasketEnabled !== false;
+  const showFavoritesFeature = settings.favoritesEnabled !== false;
+  const visibleFeatureCount =
+    (showQuickListFeature ? 1 : 0) +
+    (showAutoBasketFeature ? 1 : 0) +
+    (showFavoritesFeature ? 1 : 0);
 
   useEffect(() => {
     if (tab === 'refer' && !canSeeReferral) {
       setTab('shop');
     }
   }, [tab, canSeeReferral]);
+
+  useEffect(() => {
+    if (!showFavoritesFeature && showOnlyFavorites) {
+      setShowOnlyFavorites(false);
+    }
+  }, [showFavoritesFeature, showOnlyFavorites]);
+
+  useEffect(() => {
+    if (!showQuickListFeature && showQuickListModal) {
+      setShowQuickListModal(false);
+    }
+  }, [showQuickListFeature, showQuickListModal]);
+
+  useEffect(() => {
+    if (!showAutoBasketFeature && showAutoBaskets) {
+      setShowAutoBaskets(false);
+    }
+  }, [showAutoBasketFeature, showAutoBaskets]);
 
   return (
     <OrderCallProvider role="customer" onToast={showToast}>
@@ -1359,7 +1434,7 @@ export const CustomerApp: React.FC = () => {
         {tab === 'shop' && !showPriceTable && (
           <div className={`space-y-4 ${cartSummary.count > 0 ? 'pb-36' : 'pb-24'} lg:pb-12 animate-fade-in`}>
             {/* Admin Daily Advertisement / Offer Banner */}
-            {hasPromoContent && (
+            {hasPromoContent && !showOnlyFavorites && (
               <div
                 className={`rounded-3xl border overflow-hidden shadow-sm ${promoTheme.cardClass}`}
               >
@@ -1402,7 +1477,7 @@ export const CustomerApp: React.FC = () => {
             )}
 
             {/* Top Global Search Bar — always right at the top above all markets */}
-            {!activeMarket && (
+            {!activeMarket && !showOnlyFavorites && (
               <div className="space-y-2.5">
                 <div className="relative">
                   <Search className="w-5 h-5 text-[#54656F] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1459,7 +1534,7 @@ export const CustomerApp: React.FC = () => {
             )}
 
             {/* Market Hub (5 Sections) OR Dedicated Market View */}
-            {!activeMarket ? (
+            {!activeMarket && !showOnlyFavorites ? (
               search.trim().length === 0 && (
               <div className="space-y-4">
                 {/* Combo Packages Section — compact horizontal scrollable bar with left/right arrows */}
@@ -1630,6 +1705,59 @@ export const CustomerApp: React.FC = () => {
                   })}
                 </div>
 
+                {/* Quick List Order, Auto-Basket & Favorites Shortcuts (Admin toggleable) */}
+                {visibleFeatureCount > 0 && (
+                  <div
+                    className={`grid gap-2 sm:gap-3 pt-1 ${
+                      visibleFeatureCount === 3
+                        ? 'grid-cols-3'
+                        : visibleFeatureCount === 2
+                        ? 'grid-cols-2'
+                        : 'grid-cols-1'
+                    }`}
+                  >
+                    {showQuickListFeature && (
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickListModal(true)}
+                        className="min-h-[60px] px-2 rounded-2xl bg-gradient-to-br from-[#E8F5E9] to-[#DCF8C6] border border-[#075E54]/20 text-[#075E54] font-bold text-[11px] sm:text-xs flex flex-col items-center justify-center gap-1 shadow-sm text-center leading-tight"
+                      >
+                        <ListChecks className="w-5 h-5 shrink-0" />
+                        <span>{tr('কুইক লিস্ট অর্ডার', 'Quick List')}</span>
+                      </button>
+                    )}
+                    {showAutoBasketFeature && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAutoBaskets(true)}
+                        className="min-h-[60px] px-2 rounded-2xl bg-gradient-to-br from-indigo-50 to-sky-50 border border-indigo-200/80 text-indigo-800 font-bold text-[11px] sm:text-xs flex flex-col items-center justify-center gap-1 shadow-sm text-center leading-tight"
+                      >
+                        <CalendarSync className="w-5 h-5 shrink-0" />
+                        <span>{tr('অটো বাজার', 'Auto-Basket')}</span>
+                      </button>
+                    )}
+                    {showFavoritesFeature && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          snapshotAndNavigate(() => {
+                            setShowOnlyFavorites(true);
+                            setActiveMarket(null);
+                            setSearch('');
+                          }, false);
+                        }}
+                        className="min-h-[60px] px-2 rounded-2xl bg-gradient-to-br from-rose-50 to-pink-50 border border-rose-200/80 text-rose-700 font-bold text-[11px] sm:text-xs flex flex-col items-center justify-center gap-1 shadow-sm text-center leading-tight"
+                      >
+                        <Heart className={`w-5 h-5 shrink-0 ${favoriteIds.length > 0 ? 'fill-rose-500 text-rose-500' : ''}`} />
+                        <span>
+                          {tr('প্রিয় পণ্য', 'Favorites')}
+                          {favoriteIds.length > 0 ? ` (${num(favoriteIds.length)})` : ''}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Quick Review & Complaint Actions */}
                 <div className="grid grid-cols-2 gap-2.5 sm:gap-3 pt-1">
                   <button
@@ -1673,7 +1801,30 @@ export const CustomerApp: React.FC = () => {
                 </footer>
               </div>
               )
-            ) : (
+            ) : showOnlyFavorites && !activeMarket ? (
+              <div className="rounded-3xl p-4 sm:p-5 bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-sm flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  aria-label={tr('পিছনে যান', 'Go back')}
+                  className="min-w-[40px] min-h-[40px] rounded-2xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <h1 className="text-lg sm:text-2xl font-bold leading-snug flex items-center gap-2">
+                    <Heart className="w-5 h-5 fill-white text-white shrink-0" />
+                    <span>{tr('আমার প্রিয় পণ্য', 'My Favorites')}</span>
+                  </h1>
+                  <p className="text-xs text-white/85 mt-0.5 tabular-nums">
+                    {tr(
+                      `মোট ${num(visibleProducts.length)}টি প্রিয় পণ্য সংরক্ষিত`,
+                      `${num(visibleProducts.length)} saved favorite item${visibleProducts.length === 1 ? '' : 's'}`
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : activeMarket ? (
               <div className="space-y-4">
                 {/* Active Market Header */}
                 <div className={`rounded-3xl p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3 shadow-sm ${MARKET_MAP[activeMarket].headerBg}`}>
@@ -1768,10 +1919,10 @@ export const CustomerApp: React.FC = () => {
                   </ScrollableTabBar>
                 )}
               </div>
-            )}
+            ) : null}
 
-            {/* Product Grid (shown when inside a market OR when user searches globally on home) */}
-            {(activeMarket !== null || search.trim().length > 0) && (loadingProducts ? (
+            {/* Product Grid (shown when inside a market OR when user searches globally OR filters favorites) */}
+            {(activeMarket !== null || search.trim().length > 0 || showOnlyFavorites) && (loadingProducts ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
                 {Array.from({ length: 8 }).map((_, i) => (
                   <div key={i} className="bg-white rounded-3xl border border-slate-200 p-3 space-y-3 animate-pulse">
@@ -1800,6 +1951,22 @@ export const CustomerApp: React.FC = () => {
                 </button>
               </div>
             ) : visibleProducts.length === 0 ? (
+              showOnlyFavorites ? (
+                <div className="bg-white rounded-3xl border border-dashed border-rose-200 p-10 text-center space-y-2.5">
+                  <div className="w-14 h-14 mx-auto rounded-full bg-rose-50 text-rose-400 flex items-center justify-center">
+                    <Heart className="w-7 h-7" />
+                  </div>
+                  <p className="text-base font-bold text-[#111B21]">
+                    {tr('এখনও কোনো প্রিয় পণ্য নেই', 'No favorite products yet')}
+                  </p>
+                  <p className="text-xs sm:text-sm text-[#54656F] max-w-xs mx-auto">
+                    {tr(
+                      'যেকোনো পণ্যের কোণার হার্ট চিহ্নে ট্যাপ করলে সেটি এখানে সংরক্ষিত হবে।',
+                      'Tap the heart icon on any product to save it here for quick reordering.'
+                    )}
+                  </p>
+                </div>
+              ) : (
               <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-10 text-center space-y-3">
                 <p className="text-lg font-bold text-[#111B21]">
                   {activeMarket
@@ -1840,6 +2007,7 @@ export const CustomerApp: React.FC = () => {
                   </button>
                 </div>
               </div>
+              )
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
                 {visibleProducts.map((product) => {
@@ -1857,32 +2025,56 @@ export const CustomerApp: React.FC = () => {
                           : 'border-slate-200/70 bg-slate-50 opacity-80'
                       }`}
                     >
-                      <button
-                        type="button"
-                        disabled={!available}
-                        onClick={() => setPickerProduct({ product, initialQty: qtyInCart || undefined })}
-                        className="relative aspect-[4/3] w-full overflow-hidden text-left disabled:cursor-not-allowed"
-                      >
-                        <VegVisual
-                          imageUrl={product.imageUrl}
-                          iconKey={product.iconKey}
-                          name={displayName}
-                          grayscale={!available}
-                          className="w-full h-full"
-                        />
+                      <div className="relative aspect-[4/3] w-full overflow-hidden">
+                        <button
+                          type="button"
+                          disabled={!available}
+                          onClick={() =>
+                            setPickerProduct({
+                              product,
+                              initialQty: qtyInCart || undefined,
+                              initialPrepNote: cart.find((c) => c.productId === product.id)?.prepNote,
+                            })
+                          }
+                          className="w-full h-full text-left disabled:cursor-not-allowed"
+                        >
+                          <VegVisual
+                            imageUrl={product.imageUrl}
+                            iconKey={product.iconKey}
+                            name={displayName}
+                            grayscale={!available}
+                            className="w-full h-full"
+                          />
+                        </button>
+                        {showFavoritesFeature && (
+                          <button
+                            type="button"
+                            aria-label={tr('প্রিয় পণ্যে রাখুন', 'Toggle favorite')}
+                            onClick={() => toggleFavorite(product.id)}
+                            className="absolute top-2 right-2 w-8 h-8 rounded-full bg-white/90 shadow-sm flex items-center justify-center active:scale-95"
+                          >
+                            <Heart
+                              className={`w-4 h-4 ${
+                                favoriteIds.includes(product.id)
+                                  ? 'fill-rose-500 text-rose-500'
+                                  : 'text-slate-500'
+                              }`}
+                            />
+                          </button>
+                        )}
                         {disc.hasDiscount && available && (
-                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[11px] font-extrabold shadow-sm tabular-nums">
+                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[11px] font-extrabold shadow-sm tabular-nums pointer-events-none">
                             {tr(disc.labelBn, disc.labelEn)}
                           </span>
                         )}
                         {!available && (
-                          <div className="absolute inset-0 bg-slate-900/45 flex items-center justify-center">
+                          <div className="absolute inset-0 bg-slate-900/45 flex items-center justify-center pointer-events-none">
                             <span className="text-white text-sm font-bold px-3 py-1 bg-slate-900/70 rounded-lg">
                               {tr('আজ নেই', 'Sold out')}
                             </span>
                           </div>
                         )}
-                      </button>
+                      </div>
 
                       <div className="p-3 sm:p-3.5 flex-1 flex flex-col justify-between gap-2.5 min-w-0">
                         <div className="min-w-0">
@@ -2002,7 +2194,13 @@ export const CustomerApp: React.FC = () => {
             onRemoveItem={(productId) => setCart((prev) => prev.filter((c) => c.productId !== productId))}
             onSyncCartPrices={syncCartPrices}
             onClearCart={() => setCart([])}
-            onOpenQtyPicker={(product, currentQty) => setPickerProduct({ product, initialQty: currentQty })}
+            onOpenQtyPicker={(product, currentQty) =>
+              setPickerProduct({
+                product,
+                initialQty: currentQty,
+                initialPrepNote: cart.find((c) => c.productId === product.id)?.prepNote,
+              })
+            }
             onGoToShop={() => setTab('shop')}
             onGoToOrders={() => setTab('orders')}
             onOrderPlaced={(newOrder) =>
@@ -2138,8 +2336,9 @@ export const CustomerApp: React.FC = () => {
           userId={uid}
           nowMs={nowMs}
           initialQty={pickerProduct.initialQty}
-          onConfirm={(pickedQty) => {
-            setItemInCart(pickerProduct.product, pickedQty);
+          initialPrepNote={pickerProduct.initialPrepNote}
+          onConfirm={(pickedQty, pickedPrepNote) => {
+            setItemInCart(pickerProduct.product, pickedQty, pickedPrepNote);
             const display = productName(pickerProduct.product.id, pickerProduct.product.name);
             setPickerProduct(null);
             showToast(
@@ -2161,6 +2360,64 @@ export const CustomerApp: React.FC = () => {
           }}
           onClose={handleGoBack}
         />
+      )}
+
+      {/* Quick List Order Modal */}
+      {showQuickListModal && showQuickListFeature && (
+        <QuickListOrderModal
+          addresses={addresses}
+          onAddToCart={(item) => {
+            setCart((prev) => [...prev, item]);
+          }}
+          onOrderPlaced={(newOrder) => {
+            setOrders((prev) => [newOrder, ...prev.filter((x) => x.id !== newOrder.id)]);
+          }}
+          onGoToOrders={() => setTab('orders')}
+          onGoToCart={() => setTab('cart')}
+          onToast={showToast}
+          onClose={() => setShowQuickListModal(false)}
+        />
+      )}
+
+      {/* Weekly / Monthly Auto-Basket Full Overlay */}
+      {showAutoBaskets && showAutoBasketFeature && (
+        <div className="fixed inset-0 z-50 bg-[#F6F8F7] overflow-y-auto px-4 pt-4 pb-8">
+          <div className="max-w-2xl mx-auto">
+            <CustomerAutoBasketView
+              products={products}
+              cart={cart}
+              addresses={addresses}
+              onToast={showToast}
+              onBack={() => setShowAutoBaskets(false)}
+              onLoadBasketToCart={(items: AutoBasketItem[]) => {
+                const nextCart: CartItem[] = [];
+                items.forEach((it) => {
+                  const live = productMap.get(it.productId);
+                  if (live && !live.isHidden && live.isAvailable && live.stockQty !== 0) {
+                    nextCart.push({
+                      productId: live.id,
+                      name: live.name,
+                      unit: live.unit,
+                      qty: it.qty,
+                      price: getProductDiscount(live, settings, discOpts).finalPrice,
+                      imageUrl: live.imageUrl,
+                      iconKey: live.iconKey,
+                      ...(it.prepNote ? { prepNote: it.prepNote } : {}),
+                    });
+                  }
+                });
+                if (nextCart.length === 0) {
+                  showToast(tr('এই তালিকার পণ্যগুলো এখন স্টকে নেই।', 'Items in this basket are out of stock.'), 'error');
+                  return;
+                }
+                setCart(nextCart);
+                setShowAutoBaskets(false);
+                setTab('cart');
+                showToast(tr('অটো বাজারের পণ্য কার্টে যোগ হয়েছে!', 'Auto-basket loaded into cart!'), 'success');
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {/* Welcome / New Offer Popup Modal */}

@@ -17,14 +17,17 @@ import {
   Coins,
   Clock,
   FileText,
+  TicketPercent,
 } from 'lucide-react';
 import {
   DEFAULT_DELIVERY_MODES,
+  isQuickListItem,
   type CartItem,
   type ComboPackage,
   type DeliveryMode,
   type DeliveryType,
   type Order,
+  type OrderItem,
   type PaymentMethod,
   type PolicyKey,
   type Product,
@@ -52,6 +55,9 @@ import {
   getProductDiscount,
   matchAreaByAddress,
 } from '../../utils/pricing';
+import { validateAndCalculateCoupon } from '../../utils/commerce';
+import { VoiceNotePlayer } from '../VoiceNotePlayer';
+import { encodeQuickOrderListText, isMissingColumnError } from '../../lib/supabase';
 
 interface CartCheckoutViewProps {
   cart: CartItem[];
@@ -170,6 +176,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   // Detect live price or availability changes against cart snapshots
   const changedItems = useMemo(() => {
     return cart.filter((item) => {
+      if (isQuickListItem(item)) return false;
       const live = productMap.get(item.productId);
       if (!live) return true;
       if (!live.isAvailable || live.stockQty === 0 || live.isHidden) return true;
@@ -185,6 +192,20 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   const subtotal = useMemo(() => roundMoney(comboSummary.finalSubtotal), [comboSummary.finalSubtotal]);
 
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCouponCode, setAppliedCouponCode] = useState('');
+  const [couponMessage, setCouponMessage] = useState<{ text: string; tone: 'error' | 'success' } | null>(null);
+
+  const couponCheck = useMemo(
+    () =>
+      appliedCouponCode
+        ? validateAndCalculateCoupon(appliedCouponCode, settings.coupons, subtotal)
+        : null,
+    [appliedCouponCode, settings.coupons, subtotal]
+  );
+  const appliedCouponDiscount = couponCheck?.valid ? couponCheck.discountAmount : 0;
+  const effectiveSubtotalForOrder = Math.max(0, roundMoney(subtotal - appliedCouponDiscount));
+
   const selectedMode =
     activeModes.find((m) => m.id === selectedModeId) || activeModes[0];
   const getModePricing = (mode: DeliveryMode) =>
@@ -192,19 +213,36 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const selectedDeliveryPricing = selectedMode ? getModePricing(selectedMode) : null;
   const deliveryCharge = selectedDeliveryPricing ? selectedDeliveryPricing.finalCharge : 0;
   const effectiveDeliveryType: DeliveryType = deliveryCharge === 0 ? 'free' : 'paid';
-  const billBeforeDiscount = subtotal + deliveryCharge;
+  const billBeforeDiscount = effectiveSubtotalForOrder + deliveryCharge;
   const loyalty = useMemo(
     () =>
       calculateLoyaltyBreakdown(
         settings,
-        subtotal,
+        effectiveSubtotalForOrder,
         deliveryCharge,
         profile?.loyaltyPoints ?? 0,
         redeemPointsOptIn
       ),
-    [settings, subtotal, deliveryCharge, profile?.loyaltyPoints, redeemPointsOptIn]
+    [settings, effectiveSubtotalForOrder, deliveryCharge, profile?.loyaltyPoints, redeemPointsOptIn]
   );
   const grandTotal = loyalty.finalTotal;
+
+  const handleApplyCoupon = () => {
+    const res = validateAndCalculateCoupon(couponInput, settings.coupons, subtotal);
+    if (!res.valid || !res.coupon) {
+      setAppliedCouponCode('');
+      setCouponMessage({ text: tr(res.errorBn, res.errorEn), tone: 'error' });
+      return;
+    }
+    setAppliedCouponCode(res.coupon.code);
+    setCouponMessage({
+      text: tr(
+        `কুপন ${res.coupon.code} চালু হয়েছে! −${taka(res.discountAmount)} ছাড়।`,
+        `Coupon ${res.coupon.code} applied! −${taka(res.discountAmount)} off.`
+      ),
+      tone: 'success',
+    });
+  };
 
   const selectedAddress = addresses.find((a) => a.id === selectedAddressId);
   const hasValidAddress = selectedAddress
@@ -212,9 +250,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     : addrText.trim().length >= 5;
 
   const hasUnavailableItems = cart.some((item) => {
+    if (isQuickListItem(item)) return false;
     const live = productMap.get(item.productId);
     return !live || !live.isAvailable || live.stockQty === 0 || live.isHidden;
   });
+  const hasQuickListInCart = cart.some((item) => isQuickListItem(item));
 
   const executePlaceOrder = async (isPreorder: boolean) => {
     if (!firebaseUser || !profile) return;
@@ -287,7 +327,30 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       const orderNumber = generateOrderNumber();
 
       const phoneVal = (customerPhone || profile.phone).trim();
-      const items = cart.map((item) => {
+      const items: OrderItem[] = cart.map((item) => {
+        if (isQuickListItem(item)) {
+          return {
+            productId: item.productId,
+            name: item.name || 'কুইক লিস্ট অর্ডার',
+            unit: item.unit,
+            qty: item.qty,
+            price: item.price || 0,
+            lineTotal: roundMoney((item.price || 0) * item.qty),
+            ...(item.prepNote ? { prepNote: item.prepNote } : {}),
+            isQuickList: true,
+            quickListText: item.quickListText || '',
+            quickListVoiceUrl:
+              item.quickListVoiceUrl && item.quickListVoiceUrl.length <= 350000
+                ? item.quickListVoiceUrl
+                : '',
+            quickListImageUrl:
+              item.quickListImageUrl && item.quickListImageUrl.length <= 350000
+                ? item.quickListImageUrl
+                : '',
+            quickListPreferredTime: item.quickListPreferredTime || '',
+            quickOrderId: item.quickOrderId || `qord_${Date.now()}`,
+          };
+        }
         const live = productMap.get(item.productId);
         const unitPrice = live ? getProductDiscount(live, settings, discOpts).finalPrice : item.price;
         return {
@@ -297,6 +360,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           qty: item.qty,
           price: unitPrice,
           lineTotal: roundMoney(unitPrice * item.qty),
+          ...(item.prepNote ? { prepNote: item.prepNote } : {}),
         };
       });
 
@@ -305,6 +369,14 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           ? `[${m.combo.nameBn}${m.count > 1 ? ` ×${m.count}` : ''}: বাজার মূল্য ${m.regularTotal}৳ − ছাড় ${m.discountAmount}৳ = কম্বোর দাম ${m.comboPrice}৳]`
           : `[${m.combo.nameBn}${m.count > 1 ? ` ×${m.count}` : ''}: বাজার মূল্য ${m.regularTotal}৳ → কম্বোর দাম ${m.comboPrice}৳]`
       );
+      if (hasQuickListInCart) {
+        discountNoteParts.unshift('[কুইক লিস্ট অর্ডার]');
+      }
+      if (appliedCouponDiscount > 0 && couponCheck?.coupon) {
+        discountNoteParts.push(
+          `[কুপন: ${couponCheck.coupon.code} | ছাড়: ৳${appliedCouponDiscount} | আসল মোট: ৳${subtotal}]`
+        );
+      }
       const baseNote = [note.trim(), ...discountNoteParts].filter(Boolean).join(' ');
       const finalNote = isPreorder
         ? `[অগ্রিম অর্ডার] ${baseNote}`.trim().slice(0, 400)
@@ -325,7 +397,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         customer_name: profile.name.slice(0, 100),
         customer_phone: phoneVal.slice(0, 20),
         items,
-        subtotal,
+        subtotal: effectiveSubtotalForOrder,
         delivery_type: effectiveDeliveryType,
         delivery_slot: resolvedSlotText.slice(0, 140),
         delivery_charge: deliveryCharge,
@@ -381,6 +453,46 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
             ),
             'info'
           );
+        }
+      }
+
+      // Mirror any Quick List items inside the cart order into public.quick_orders
+      const quickCartItems = cart.filter((it) => isQuickListItem(it));
+      for (const qItem of quickCartItems) {
+        const qId = qItem.quickOrderId || `qord_${orderId}`;
+        const qRes = await supabase.from('quick_orders').insert({
+          id: qId,
+          user_id: firebaseUser.id,
+          customer_name: profile.name.slice(0, 100),
+          customer_phone: phoneVal.slice(0, 20),
+          address_text: finalAddressText,
+          list_text: qItem.quickListText || qItem.prepNote || '',
+          image_data_url: qItem.quickListImageUrl || '',
+          voice_data_url: qItem.quickListVoiceUrl || '',
+          lat: Number(finalLat.toFixed(6)),
+          lng: Number(finalLng.toFixed(6)),
+          preferred_time: resolvedSlotText.slice(0, 140),
+          status: 'pending',
+          admin_note: `অর্ডার #${finalOrder.orderNumber}`,
+        });
+        if (qRes.error && isMissingColumnError(qRes.error)) {
+          await supabase.from('quick_orders').insert({
+            id: qId,
+            user_id: firebaseUser.id,
+            customer_name: profile.name.slice(0, 100),
+            customer_phone: phoneVal.slice(0, 20),
+            address_text: finalAddressText,
+            list_text: encodeQuickOrderListText(
+              qItem.quickListText || qItem.prepNote || '',
+              qItem.quickListVoiceUrl,
+              finalLat,
+              finalLng
+            ),
+            image_data_url: qItem.quickListImageUrl || '',
+            preferred_time: resolvedSlotText.slice(0, 140),
+            status: 'pending',
+            admin_note: `অর্ডার #${finalOrder.orderNumber}`,
+          });
         }
       }
 
@@ -653,6 +765,51 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           {/* Selected Items */}
           <div className="bg-white rounded-3xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
             {cart.map((item) => {
+              if (isQuickListItem(item)) {
+                return (
+                  <div key={item.productId} className="p-4 bg-[#F4FBF6] space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-lg bg-[#075E54] text-white text-[10px] font-bold">
+                            {tr('কুইক লিস্ট', 'Quick List')}
+                          </span>
+                          <h3 className="text-base font-bold text-[#111B21] truncate">
+                            {item.name || tr('কুইক লিস্ট অর্ডার', 'Quick List Order')}
+                          </h3>
+                        </div>
+                        <p className="text-xs font-semibold text-[#075E54]">
+                          {tr('দোকানদার লিস্ট দেখে বিল জানাবেন', 'Shop will confirm final bill')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem(item.productId)}
+                        aria-label={tr('মুছে ফেলুন', 'Remove')}
+                        className="p-2 text-slate-400 hover:text-red-600 rounded-xl min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    {item.quickListText && (
+                      <div className="text-xs text-[#111B21] whitespace-pre-wrap bg-white border border-[#075E54]/15 rounded-xl p-2.5">
+                        {item.quickListText}
+                      </div>
+                    )}
+                    {item.quickListVoiceUrl && (
+                      <VoiceNotePlayer src={item.quickListVoiceUrl} compact />
+                    )}
+                    {item.quickListImageUrl && (
+                      <img
+                        src={item.quickListImageUrl}
+                        alt={tr('বাজারের লিস্ট', 'Shopping list')}
+                        className="w-28 h-24 object-cover rounded-xl border border-slate-200"
+                      />
+                    )}
+                  </div>
+                );
+              }
+
               const live = productMap.get(item.productId);
               const unavailable = !live || !live.isAvailable || live.stockQty === 0 || live.isHidden;
               const disc = live ? getProductDiscount(live, settings, discOpts) : null;
@@ -693,6 +850,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                                 </span>
                               )}
                             </p>
+                            {item.prepNote && (
+                              <p className="inline-flex items-center mt-1 mr-1.5 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 text-[11px] font-semibold text-amber-800">
+                                {item.prepNote}
+                              </p>
+                            )}
                             {!unavailable && estimateProductPoints(settings, currentPrice * item.qty) > 0 && (
                               <p className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200/80 text-[11px] font-bold text-purple-700 tabular-nums">
                                 <Coins className="w-3 h-3 text-fuchsia-600 shrink-0" />
@@ -1105,6 +1267,53 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
             <h3 className="text-lg font-bold text-[#111B21]">{tr('বিলের সারাংশ', 'Bill Summary')}</h3>
 
+            {/* Coupon / Promo Code Box */}
+            <div className="rounded-2xl border border-dashed border-[#075E54]/35 bg-[#F8FCF9] p-3.5 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#075E54]">
+                <TicketPercent className="w-4 h-4 shrink-0" />
+                {tr('কুপন / প্রোমো কোড', 'Coupon / Promo Code')}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                  placeholder={tr('কোড লিখুন (যেমন NEW50)', 'Enter code (e.g. NEW50)')}
+                  className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-xs font-bold uppercase tracking-wider"
+                />
+                {appliedCouponDiscount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppliedCouponCode('');
+                      setCouponInput('');
+                      setCouponMessage(null);
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-red-50 text-red-700 text-xs font-bold shrink-0"
+                  >
+                    {tr('বাদ দিন', 'Remove')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleApplyCoupon}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#075E54] text-white text-xs font-bold shrink-0"
+                  >
+                    {tr('লাগান', 'Apply')}
+                  </button>
+                )}
+              </div>
+              {couponMessage && (
+                <p
+                  className={`text-[11px] font-semibold ${
+                    couponMessage.tone === 'success' ? 'text-emerald-700' : 'text-red-600'
+                  }`}
+                >
+                  {couponMessage.text}
+                </p>
+              )}
+            </div>
+
             {/* Loyalty Points (Strictly Opt-in) */}
             <div className="rounded-2xl border border-[#128C7E]/25 bg-[#F4FBF6] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -1251,6 +1460,17 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     )}
                     {deliveryCharge === 0 ? tr('ফ্রি', 'Free') : taka(deliveryCharge)}
                   </span>
+                </div>
+              )}
+              {appliedCouponDiscount > 0 && couponCheck?.coupon && (
+                <div className="flex justify-between text-emerald-700 font-semibold text-sm">
+                  <span>
+                    {tr(
+                      `কুপন ছাড় (${couponCheck.coupon.code})`,
+                      `Coupon (${couponCheck.coupon.code})`
+                    )}
+                  </span>
+                  <span className="tabular-nums">−{taka(appliedCouponDiscount)}</span>
                 </div>
               )}
               {loyalty.pointsDiscount > 0 && (

@@ -19,6 +19,8 @@ import {
   Coins,
 } from 'lucide-react';
 import {
+  isQuickListItem,
+  isQuickListOrder,
   type FeedbackItem,
   type FeedbackType,
   type Order,
@@ -32,6 +34,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useOrderChatUnread } from '../../hooks/useOrderChatUnread';
 import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
+import { VoiceNotePlayer } from '../VoiceNotePlayer';
 
 interface CustomerOrdersViewProps {
   orders: Order[];
@@ -239,6 +242,11 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
                     <span className="text-lg font-bold text-[#111B21] tabular-nums">
                       {order.orderNumber}
                     </span>
+                    {isQuickListOrder(order) && (
+                      <span className="px-2 py-0.5 rounded-lg bg-[#E8F5E9] border border-[#075E54]/20 text-[#075E54] text-[10px] font-bold">
+                        {tr('কুইক লিস্ট', 'Quick List')}
+                      </span>
+                    )}
                     <span aria-hidden="true" className="text-slate-300">·</span>
                     <span
                       className={`text-sm font-bold ${
@@ -259,8 +267,10 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
                   </p>
                 </div>
                 <div className="flex flex-col items-end gap-1.5 shrink-0">
-                  <span className="text-xl font-bold text-[#075E54] tabular-nums">
-                    {taka(order.total)}
+                  <span className={`font-bold text-[#075E54] tabular-nums ${order.total === 0 && isQuickListOrder(order) ? 'text-xs text-right max-w-[110px]' : 'text-xl'}`}>
+                    {order.total === 0 && isQuickListOrder(order)
+                      ? tr('বিল নির্ধারণ বাকি', 'Bill pending')
+                      : taka(order.total)}
                   </span>
                   {isCompleted && (
                     <button
@@ -432,17 +442,52 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
 
               {/* Ordered Items */}
               <div className="bg-[#F6F8F7] rounded-2xl p-3.5 space-y-1.5 text-sm">
-                {order.items.map((item, idx) => (
-                  <div key={`${item.productId}-${idx}`} className="flex items-center justify-between gap-3">
-                    <span className="text-[#111B21]">
-                      {productName(item.productId, item.name)} —{' '}
-                      <span className="text-[#54656F] tabular-nums">{qty(item.qty, item.unit)}</span>
-                    </span>
-                    <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
-                      {taka(item.lineTotal)}
-                    </span>
-                  </div>
-                ))}
+                {order.items.map((item, idx) =>
+                  isQuickListItem(item) ? (
+                    <div key={`${item.productId}-${idx}`} className="space-y-2 pb-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-bold text-[#075E54]">
+                          {tr('কুইক লিস্ট অর্ডার', 'Quick List Order')}
+                        </span>
+                        <span className="text-xs font-semibold text-[#075E54] tabular-nums shrink-0">
+                          {item.lineTotal > 0 ? taka(item.lineTotal) : tr('বিল বাকি', 'Pending bill')}
+                        </span>
+                      </div>
+                      {item.quickListText && (
+                        <div className="text-xs text-[#111B21] whitespace-pre-wrap bg-white border border-slate-200 rounded-xl p-2.5">
+                          {item.quickListText}
+                        </div>
+                      )}
+                      {item.quickListVoiceUrl && (
+                        <VoiceNotePlayer src={item.quickListVoiceUrl} compact />
+                      )}
+                      {item.quickListImageUrl && (
+                        <img
+                          src={item.quickListImageUrl}
+                          alt={tr('বাজারের লিস্ট', 'Shopping list')}
+                          className="w-32 h-24 object-cover rounded-xl border border-slate-200"
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <div key={`${item.productId}-${idx}`} className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <span className="text-[#111B21]">
+                          {productName(item.productId, item.name)} —{' '}
+                          <span className="text-[#54656F] tabular-nums">{qty(item.qty, item.unit)}</span>
+                        </span>
+                        {item.prepNote && (
+                          <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
+                            {item.prepNote}
+                          </p>
+                        )}
+                      </div>
+                      <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
+                        {taka(item.lineTotal)}
+                      </span>
+                    </div>
+                  )
+                )}
                 <div className="h-px bg-slate-200 my-1.5" />
                 {isCompleted && order.addressText && (
                   <p className="text-xs text-[#54656F] pb-1">

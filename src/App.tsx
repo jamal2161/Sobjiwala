@@ -220,7 +220,7 @@ const AppRouter: React.FC = () => {
   return (
     <>
       {content}
-      <InstallAppPopup portal={portal} disabled={passwordRecoveryMode} />
+      <InstallAppPopup portal={portal} disabled={passwordRecoveryMode || !authReady} />
       <OfflineIndicator />
     </>
   );

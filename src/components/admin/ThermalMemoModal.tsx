@@ -427,6 +427,9 @@ export const ThermalMemoModal: React.FC<ThermalMemoModalProps> = ({
                 <p className="text-[10px] opacity-80 tabular-nums">
                   @{num(roundMoney(item.price))}
                 </p>
+                {item.prepNote && (
+                  <p className="text-[10px] font-semibold">[{item.prepNote}]</p>
+                )}
               </div>
               <span className="text-right whitespace-nowrap tabular-nums">
                 {qty(item.qty, item.unit)}

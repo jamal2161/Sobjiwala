@@ -26,6 +26,7 @@ import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { restoreScrollPosition, scrollToTopInstant } from '../../utils/scroll';
 import {
   DEFAULT_SETTINGS,
+  isQuickListItem,
   type Order,
   type RiderCashHandover,
   type ShopSettings,
@@ -62,6 +63,7 @@ import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
 import { OrderCallProvider } from '../../context/OrderCallContext';
 import { useOrderChatUnread } from '../../hooks/useOrderChatUnread';
 import { RiderProfileView } from './RiderProfileView';
+import { VoiceNotePlayer } from '../VoiceNotePlayer';
 
 type RiderFilter = 'accepted' | 'on_the_way' | 'delivered' | 'cancelled';
 type RiderView = 'home' | 'profile';
@@ -1419,19 +1421,52 @@ export const RiderApp: React.FC = () => {
 
                                 {/* Items list */}
                                 <div className="border-t border-slate-100 pt-3 space-y-1.5 text-sm">
-                                  {order.items.map((item, idx) => (
-                                    <div key={`${item.productId}-${idx}`} className="flex justify-between gap-2">
-                                      <span className="text-[#111B21]">
-                                        <span className="font-semibold">
-                                          {productName(item.productId, item.name)}
-                                        </span>{' '}
-                                        — {qty(item.qty, item.unit)}
-                                      </span>
-                                      <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
-                                        {taka(item.lineTotal)}
-                                      </span>
-                                    </div>
-                                  ))}
+                                  {order.items.map((item, idx) =>
+                                    isQuickListItem(item) ? (
+                                      <div key={`${item.productId}-${idx}`} className="space-y-2 rounded-2xl bg-[#F4FBF6] border border-[#075E54]/20 p-3">
+                                        <div className="flex justify-between gap-2 items-center">
+                                          <span className="font-bold text-[#075E54]">
+                                            {tr('কুইক লিস্ট অর্ডার', 'Quick List Order')}
+                                          </span>
+                                          <span className="font-semibold text-[#075E54] tabular-nums shrink-0">
+                                            {item.lineTotal > 0 ? taka(item.lineTotal) : tr('বিল বাকি', 'Bill pending')}
+                                          </span>
+                                        </div>
+                                        {item.quickListText && (
+                                          <p className="text-xs text-[#111B21] whitespace-pre-wrap bg-white rounded-xl p-2 border border-slate-200">
+                                            {item.quickListText}
+                                          </p>
+                                        )}
+                                        {item.quickListVoiceUrl && (
+                                          <VoiceNotePlayer src={item.quickListVoiceUrl} compact />
+                                        )}
+                                        {item.quickListImageUrl && (
+                                          <img
+                                            src={item.quickListImageUrl}
+                                            alt={tr('বাজারের লিস্ট', 'Shopping list')}
+                                            className="w-full max-h-48 object-contain rounded-xl border border-slate-200 bg-white"
+                                          />
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div key={`${item.productId}-${idx}`} className="flex justify-between gap-2 items-start">
+                                        <div className="min-w-0">
+                                          <span className="text-[#111B21]">
+                                            <span className="font-semibold">
+                                              {productName(item.productId, item.name)}
+                                            </span>{' '}
+                                            — {qty(item.qty, item.unit)}
+                                          </span>
+                                          {item.prepNote && (
+                                            <p className="text-[11px] font-semibold text-amber-800">{item.prepNote}</p>
+                                          )}
+                                        </div>
+                                        <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
+                                          {taka(item.lineTotal)}
+                                        </span>
+                                      </div>
+                                    )
+                                  )}
                                   {order.note && (
                                     <p className="text-sm text-amber-900 bg-amber-50 rounded-xl px-3 py-2 mt-2">
                                       {tr('কাস্টমারের নোট', 'Customer note')}: {order.note}
@@ -1809,17 +1844,50 @@ export const RiderApp: React.FC = () => {
                   <p className="text-xs font-bold text-[#54656F]">
                     {tr('পণ্যের তালিকা', 'Items')} ({num(detailOrder.items.length)})
                   </p>
-                  {detailOrder.items.map((item, idx) => (
-                    <div key={`${item.productId}-${idx}`} className="flex justify-between gap-2">
-                      <span className="text-[#111B21]">
-                        <span className="font-semibold">{productName(item.productId, item.name)}</span> —{' '}
-                        {qty(item.qty, item.unit)}
-                      </span>
-                      <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
-                        {taka(item.lineTotal)}
-                      </span>
-                    </div>
-                  ))}
+                  {detailOrder.items.map((item, idx) =>
+                    isQuickListItem(item) ? (
+                      <div key={`${item.productId}-${idx}`} className="space-y-2 rounded-2xl bg-[#F4FBF6] border border-[#075E54]/20 p-3">
+                        <div className="flex justify-between gap-2 items-center">
+                          <span className="font-bold text-[#075E54]">
+                            {tr('কুইক লিস্ট অর্ডার', 'Quick List Order')}
+                          </span>
+                          <span className="font-semibold text-[#075E54] tabular-nums shrink-0">
+                            {item.lineTotal > 0 ? taka(item.lineTotal) : tr('বিল বাকি', 'Bill pending')}
+                          </span>
+                        </div>
+                        {item.quickListText && (
+                          <p className="text-xs text-[#111B21] whitespace-pre-wrap bg-white rounded-xl p-2 border border-slate-200">
+                            {item.quickListText}
+                          </p>
+                        )}
+                        {item.quickListVoiceUrl && (
+                          <VoiceNotePlayer src={item.quickListVoiceUrl} compact />
+                        )}
+                        {item.quickListImageUrl && (
+                          <img
+                            src={item.quickListImageUrl}
+                            alt={tr('বাজারের লিস্ট', 'Shopping list')}
+                            className="w-full max-h-48 object-contain rounded-xl border border-slate-200 bg-white"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <div key={`${item.productId}-${idx}`} className="flex justify-between gap-2 items-start">
+                        <div className="min-w-0">
+                          <span className="text-[#111B21]">
+                            <span className="font-semibold">{productName(item.productId, item.name)}</span> —{' '}
+                            {qty(item.qty, item.unit)}
+                          </span>
+                          {item.prepNote && (
+                            <p className="text-[11px] font-semibold text-amber-800">{item.prepNote}</p>
+                          )}
+                        </div>
+                        <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
+                          {taka(item.lineTotal)}
+                        </span>
+                      </div>
+                    )
+                  )}
                   {detailOrder.note && (
                     <p className="text-xs text-amber-900 bg-amber-50 rounded-xl px-3 py-2 mt-2">
                       {tr('কাস্টমারের নোট', 'Customer note')}: {detailOrder.note}

@@ -25,6 +25,8 @@ import {
 import {
   DEFAULT_SETTINGS,
   REJECT_REASONS,
+  isQuickListItem,
+  isQuickListOrder,
   type FeedbackItem,
   type Order,
   type OrderStatus,
@@ -42,8 +44,9 @@ import { useLanguage } from '../../context/LanguageContext';
 import { LocationMap } from '../LocationMap';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { ThermalMemoModal } from './ThermalMemoModal';
+import { VoiceNotePlayer } from '../VoiceNotePlayer';
 
-export type OrderFilter = 'pending' | 'accepted' | 'on_the_way' | 'delivered' | 'closed' | 'today';
+export type OrderFilter = 'pending' | 'accepted' | 'on_the_way' | 'delivered' | 'closed' | 'quick_list' | 'today';
 
 interface AdminOrdersViewProps {
   orders: Order[];
@@ -92,11 +95,25 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
   const [detailMapOpen, setDetailMapOpen] = useState(false);
   const [memoOrder, setMemoOrder] = useState<{ order: Order; justAccepted?: boolean } | null>(null);
   const [dispatchConfirmOrder, setDispatchConfirmOrder] = useState<Order | null>(null);
+  const [quickBillDraft, setQuickBillDraft] = useState<{ subtotal: string; delivery: string }>({
+    subtotal: '',
+    delivery: '',
+  });
+  const [savingBill, setSavingBill] = useState(false);
 
   const detailOrder = useMemo(
     () => (detailOrderId ? orders.find((o) => o.id === detailOrderId) ?? null : null),
     [detailOrderId, orders]
   );
+
+  useEffect(() => {
+    if (detailOrder && isQuickListOrder(detailOrder)) {
+      setQuickBillDraft({
+        subtotal: detailOrder.subtotal > 0 ? String(detailOrder.subtotal) : '',
+        delivery: detailOrder.deliveryCharge > 0 ? String(detailOrder.deliveryCharge) : '',
+      });
+    }
+  }, [detailOrder?.id]);
 
   useBodyScrollLock(Boolean(detailOrder || memoOrder || dispatchConfirmOrder));
 
@@ -120,6 +137,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
   const filtered = useMemo(() => {
     return orders.filter((o) => {
       if (filter === 'today') return isSameDay(o.createdAt);
+      if (filter === 'quick_list') return isQuickListOrder(o);
       if (filter === 'closed') {
         if (o.status !== 'rejected' && o.status !== 'cancelled') return false;
         if (summaryScope === 'today') return isSameDay(o.cancelledAt || o.updatedAt || o.createdAt);
@@ -160,9 +178,58 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
       on_the_way: orders.filter((o) => o.status === 'on_the_way').length,
       delivered: orders.filter((o) => o.status === 'delivered').length,
       closed: orders.filter((o) => o.status === 'rejected' || o.status === 'cancelled').length,
+      quick_list: orders.filter((o) => isQuickListOrder(o)).length,
       today: orders.filter((o) => isSameDay(o.createdAt)).length,
     };
   }, [orders]);
+
+  const handleSaveQuickOrderBill = async (order: Order) => {
+    const newItemBill = Math.max(0, Math.round(Number(quickBillDraft.subtotal) || 0));
+    const newDelivery = Math.max(0, Math.round(Number(quickBillDraft.delivery) || 0));
+    if (newItemBill <= 0 && newDelivery <= 0) {
+      onToast(tr('সঠিক বিলের পরিমাণ লিখুন।', 'Enter a valid bill amount.'), 'error');
+      return;
+    }
+    setSavingBill(true);
+    try {
+      const regularSum = order.items
+        .filter((it) => !isQuickListItem(it))
+        .reduce((s, it) => s + (Number(it.lineTotal) || 0), 0);
+      const nextItems = order.items.map((it) =>
+        isQuickListItem(it)
+          ? {
+              ...it,
+              price: Math.max(0, newItemBill - regularSum),
+              lineTotal: Math.max(0, newItemBill - regularSum),
+            }
+          : it
+      );
+      const nextSubtotal = Math.max(regularSum, newItemBill);
+      const discount = Math.max(0, Number(order.pointsDiscount ?? 0));
+      const nextTotal = Math.max(0, nextSubtotal + newDelivery - discount);
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from('orders')
+        .update({
+          items: nextItems,
+          subtotal: nextSubtotal,
+          delivery_charge: newDelivery,
+          delivery_type: newDelivery === 0 ? 'free' : 'paid',
+          total: nextTotal,
+          updated_at: nowIso,
+        })
+        .eq('id', order.id);
+      if (error) throw error;
+      onToast(
+        tr(`অর্ডার ${order.orderNumber}-এর বিল ${taka(nextTotal)} সেভ হয়েছে!`, `Bill ${taka(nextTotal)} saved!`),
+        'success'
+      );
+    } catch (err) {
+      onToast((err as Error)?.message || tr('বিল সেভ করা যায়নি।', 'Could not save bill.'), 'error');
+    } finally {
+      setSavingBill(false);
+    }
+  };
 
   const orderCountByUser = useMemo(() => {
     const map = new Map<string, number>();
@@ -449,6 +516,7 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
           { key: 'on_the_way' as const, label: `${statusLabel('on_the_way')} (${num(counts.on_the_way)})` },
           { key: 'delivered' as const, label: `${statusLabel('delivered')} (${num(counts.delivered)})` },
           { key: 'closed' as const, label: `${tr('বাতিল/প্রত্যাখ্যাত', 'Closed')} (${num(counts.closed)})` },
+          { key: 'quick_list' as const, label: `${tr('কুইক লিস্ট', 'Quick List')} (${num(counts.quick_list)})` },
           { key: 'today' as const, label: `${tr('আজকের সব', 'Today All')} (${num(counts.today)})` },
         ].map((t) => (
           <button
@@ -650,6 +718,11 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-lg shrink-0 ${statusBadgeClass}`}>
                         {statusLabel(o.status)}
                       </span>
+                      {isQuickListOrder(o) && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg shrink-0 bg-[#E8F5E9] border border-[#075E54]/20 text-[#075E54]">
+                          {tr('কুইক লিস্ট', 'Quick List')}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-[#54656F] tabular-nums">
                       {o.customerPhone} · {time(o.createdAt)}
@@ -673,8 +746,10 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                     )}
                   </div>
                   <div className="flex flex-col items-end gap-1 shrink-0">
-                    <span className="text-sm font-extrabold text-[#075E54] tabular-nums">
-                      {taka(o.total)}
+                    <span className={`font-extrabold text-[#075E54] tabular-nums ${o.total === 0 && isQuickListOrder(o) ? 'text-[11px] text-right' : 'text-sm'}`}>
+                      {o.total === 0 && isQuickListOrder(o)
+                        ? tr('বিল বাকি', 'Bill pending')
+                        : taka(o.total)}
                     </span>
                     <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#075E54]">
                       {tr('আরও বিস্তারিত', 'More details')}
@@ -1017,17 +1092,84 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                   <p className="text-xs font-bold text-[#54656F] pb-1 border-b border-slate-100">
                     {tr('অর্ডারকৃত পণ্যের তালিকা', 'Ordered Items')}
                   </p>
-                  {detailOrder.items.map((item, idx) => (
-                    <div key={`detail-${item.productId}-${idx}`} className="flex justify-between gap-2">
-                      <span className="text-[#111B21]">
-                        <span className="font-semibold">{productName(item.productId, item.name)}</span> —{' '}
-                        {qty(item.qty, item.unit)}
-                      </span>
-                      <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
-                        {taka(item.lineTotal)}
-                      </span>
+                  {detailOrder.items.map((item, idx) =>
+                    isQuickListItem(item) ? (
+                      <div key={`detail-${item.productId}-${idx}`} className="space-y-2 rounded-2xl bg-[#F4FBF6] border border-[#075E54]/20 p-3">
+                        <div className="flex justify-between gap-2 items-center">
+                          <span className="font-bold text-[#075E54]">
+                            {tr('কুইক লিস্ট অর্ডার', 'Quick List Order')}
+                          </span>
+                          <span className="font-bold text-[#075E54] tabular-nums">
+                            {item.lineTotal > 0 ? taka(item.lineTotal) : tr('বিল বাকি', 'Bill pending')}
+                          </span>
+                        </div>
+                        {item.quickListText && (
+                          <div className="text-xs text-[#111B21] whitespace-pre-wrap bg-white border border-slate-200 rounded-xl p-2.5">
+                            {item.quickListText}
+                          </div>
+                        )}
+                        {item.quickListVoiceUrl && (
+                          <VoiceNotePlayer src={item.quickListVoiceUrl} downloadName={`voice_${detailOrder.orderNumber}`} />
+                        )}
+                        {item.quickListImageUrl && (
+                          <img
+                            src={item.quickListImageUrl}
+                            alt={tr('বাজারের লিস্ট', 'Shopping list')}
+                            className="w-full max-h-56 object-contain rounded-xl border border-slate-200 bg-white"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <div key={`detail-${item.productId}-${idx}`} className="flex justify-between gap-2 items-start">
+                        <div className="min-w-0">
+                          <span className="text-[#111B21]">
+                            <span className="font-semibold">{productName(item.productId, item.name)}</span> —{' '}
+                            {qty(item.qty, item.unit)}
+                          </span>
+                          {item.prepNote && (
+                            <p className="text-[11px] font-semibold text-amber-800">{item.prepNote}</p>
+                          )}
+                        </div>
+                        <span className="font-semibold text-[#111B21] tabular-nums shrink-0">
+                          {taka(item.lineTotal)}
+                        </span>
+                      </div>
+                    )
+                  )}
+
+                  {isQuickListOrder(detailOrder) && detailOrder.status !== 'cancelled' && detailOrder.status !== 'rejected' && (
+                    <div className="mt-2 p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+                      <p className="text-xs font-bold text-amber-950">
+                        {tr('কুইক লিস্ট বিল নির্ধারণ / আপডেট করুন', 'Set / Update Quick List Bill')}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={quickBillDraft.subtotal}
+                          onChange={(e) => setQuickBillDraft((prev) => ({ ...prev, subtotal: e.target.value }))}
+                          placeholder={tr('পণ্যের মোট (৳)', 'Items bill (৳)')}
+                          className="min-h-[38px] px-3 rounded-xl border border-amber-300 bg-white text-xs tabular-nums"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          value={quickBillDraft.delivery}
+                          onChange={(e) => setQuickBillDraft((prev) => ({ ...prev, delivery: e.target.value }))}
+                          placeholder={tr('ডেলিভারি চার্জ (৳)', 'Delivery fee (৳)')}
+                          className="min-h-[38px] px-3 rounded-xl border border-amber-300 bg-white text-xs tabular-nums"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingBill}
+                        onClick={() => void handleSaveQuickOrderBill(detailOrder)}
+                        className="w-full min-h-[36px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-60"
+                      >
+                        {savingBill ? tr('সেভ হচ্ছে...', 'Saving...') : tr('বিল সেভ করুন', 'Save Bill')}
+                      </button>
                     </div>
-                  ))}
+                  )}
                   <div className="pt-2 border-t border-slate-100 space-y-1 text-xs text-[#54656F]">
                     <div className="flex justify-between">
                       <span>{tr('পণ্যের মোট', 'Subtotal')}</span>

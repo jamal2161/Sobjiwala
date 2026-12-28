@@ -13,7 +13,11 @@ import {
   type AppUser,
   type AreaZone,
   type AreasConfig,
+  type AutoBasket,
+  type AutoBasketFrequency,
+  type AutoBasketItem,
   type ComboPackage,
+  type CouponCode,
   type CustomerIntroConfig,
   type CustomerIntroFitMode,
   type CustomerIntroMode,
@@ -31,6 +35,8 @@ import {
   type PromoHistoryEntry,
   type PromoTheme,
   type PublicReviewItem,
+  type QuickOrderRequest,
+  type QuickOrderStatus,
   type ReferralRecord,
   type ReferralSettings,
   type ReferralStatus,
@@ -426,6 +432,9 @@ export function mapSettingsRow(row: Record<string, unknown>): ShopSettings {
       delivery: { ...DEFAULT_POLICIES.delivery },
     },
     areasConfig: { ...DEFAULT_AREAS_CONFIG, areas: [], userAreaMap: {} },
+    coupons: [],
+    productCosts: {},
+    adminDashboardOrder: [],
     lastPriceUpdateAt: (row.last_price_update_at as string | null) ?? null,
     updatedAt: (row.updated_at as string | null) ?? null,
   };
@@ -1096,6 +1105,18 @@ export function mergeStoreConfigRow(
       typeof meta.shopClosedNotice === 'string' && meta.shopClosedNotice.trim()
         ? meta.shopClosedNotice
         : settings.shopClosedNotice || DEFAULT_SHOP_CLOSED_NOTICE,
+    quickListEnabled:
+      typeof meta.quickListEnabled === 'boolean'
+        ? meta.quickListEnabled
+        : settings.quickListEnabled ?? true,
+    autoBasketEnabled:
+      typeof meta.autoBasketEnabled === 'boolean'
+        ? meta.autoBasketEnabled
+        : settings.autoBasketEnabled ?? true,
+    favoritesEnabled:
+      typeof meta.favoritesEnabled === 'boolean'
+        ? meta.favoritesEnabled
+        : settings.favoritesEnabled ?? true,
     productDiscounts,
   };
 }
@@ -1107,6 +1128,9 @@ export function buildStoreConfigPayload(config: {
   discountReminderVersion?: number;
   shopClosedNotice: string;
   productDiscounts: Record<string, ProductDiscountConfig>;
+  quickListEnabled?: boolean;
+  autoBasketEnabled?: boolean;
+  favoritesEnabled?: boolean;
 }) {
   return {
     id: 'store_config',
@@ -1124,6 +1148,9 @@ export function buildStoreConfigPayload(config: {
         discountReminderVersion: Math.max(0, Number(config.discountReminderVersion ?? 0)),
         shopClosedNotice: config.shopClosedNotice.trim() || DEFAULT_SHOP_CLOSED_NOTICE,
         productDiscounts: config.productDiscounts || {},
+        quickListEnabled: config.quickListEnabled !== false,
+        autoBasketEnabled: config.autoBasketEnabled !== false,
+        favoritesEnabled: config.favoritesEnabled !== false,
       },
     ],
     price_step: 5,
@@ -1285,6 +1312,9 @@ export function mergeAllSettingsRows(
   const areasRow = rows.find((r) => r.id === 'areas');
   const reviewsConfigRow = rows.find((r) => r.id === 'reviews_config');
   const customerIntroRow = rows.find((r) => r.id === 'customer_intro');
+  const couponsRow = rows.find((r) => r.id === 'coupons');
+  const productCostsRow = rows.find((r) => r.id === 'product_costs');
+  const adminOrderRow = rows.find((r) => r.id === 'admin_dashboard_order');
 
   let next = shopRow ? mapSettingsRow(shopRow) : { ...base };
   next = mergeLoyaltyMetaRow(next, loyaltyRow);
@@ -1292,6 +1322,27 @@ export function mergeAllSettingsRows(
   if (deliveryModesRow) next.deliveryModes = mapDeliveryModesRow(deliveryModesRow);
   if (policiesRow) next.policies = mapPoliciesRow(policiesRow);
   if (areasRow) next.areasConfig = mapAreasRow(areasRow);
+  if (couponsRow) {
+    next.coupons = mapCouponsRow(couponsRow);
+  } else if (Array.isArray(base.coupons)) {
+    next.coupons = base.coupons;
+  } else {
+    next.coupons = [];
+  }
+  if (productCostsRow) {
+    next.productCosts = mapProductCostsRow(productCostsRow);
+  } else if (base.productCosts && typeof base.productCosts === 'object') {
+    next.productCosts = base.productCosts;
+  } else {
+    next.productCosts = {};
+  }
+  if (adminOrderRow) {
+    next.adminDashboardOrder = mapAdminDashboardOrderRow(adminOrderRow);
+  } else if (Array.isArray(base.adminDashboardOrder)) {
+    next.adminDashboardOrder = base.adminDashboardOrder;
+  } else {
+    next.adminDashboardOrder = [];
+  }
   if (reviewsConfigRow && typeof reviewsConfigRow.is_open === 'boolean') {
     next.publicReviewsEnabled = reviewsConfigRow.is_open;
   } else if (typeof base.publicReviewsEnabled === 'boolean') {
@@ -1449,6 +1500,207 @@ export function mapReferralRow(row: Record<string, unknown>): ReferralRecord {
     updatedAt: (row.updated_at as string | null) ?? null,
   };
 }
+
+export function mapCouponsRow(row?: Record<string, unknown> | null): CouponCode[] {
+  if (!row) return [];
+  const slots = Array.isArray(row.delivery_slots) ? row.delivery_slots : [];
+  const raw = slots[0];
+  if (!raw || typeof raw !== 'object') return [];
+  const list = Array.isArray((raw as Record<string, unknown>).coupons)
+    ? ((raw as Record<string, unknown>).coupons as unknown[])
+    : [];
+  return list
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((c, idx) => ({
+      id: String(c.id ?? `cpn_${idx}`),
+      code: String(c.code ?? '').trim().toUpperCase(),
+      type: c.type === 'percent' ? ('percent' as const) : ('fixed' as const),
+      value: Math.max(0, Number(c.value ?? 0)),
+      minOrder: Math.max(0, Number(c.minOrder ?? 0)),
+      maxDiscount: Math.max(0, Number(c.maxDiscount ?? 0)),
+      isActive: typeof c.isActive === 'boolean' ? c.isActive : true,
+      expiresAt: c.expiresAt ? String(c.expiresAt) : null,
+      note: String(c.note ?? ''),
+    }))
+    .filter((c) => c.code.length >= 2 && c.value > 0);
+}
+
+export function buildCouponsPayload(coupons: CouponCode[]) {
+  return {
+    id: 'coupons',
+    is_open: true,
+    shop_name: '__coupons__',
+    phone: '',
+    whatsapp: '',
+    paid_delivery_charge: 0,
+    free_delivery_min_order: 0,
+    delivery_slots: [{ coupons }],
+    price_step: 5,
+    reminder_minutes: 10,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export function mapProductCostsRow(row?: Record<string, unknown> | null): Record<string, number> {
+  if (!row) return {};
+  const slots = Array.isArray(row.delivery_slots) ? row.delivery_slots : [];
+  const raw = slots[0];
+  if (!raw || typeof raw !== 'object') return {};
+  const costsRaw = (raw as Record<string, unknown>).costs;
+  if (!costsRaw || typeof costsRaw !== 'object') return {};
+  const out: Record<string, number> = {};
+  for (const [pid, val] of Object.entries(costsRaw as Record<string, unknown>)) {
+    const num = Number(val);
+    if (pid && Number.isFinite(num) && num >= 0) {
+      out[pid] = num;
+    }
+  }
+  return out;
+}
+
+export function buildProductCostsPayload(costs: Record<string, number>) {
+  return {
+    id: 'product_costs',
+    is_open: true,
+    shop_name: '__product_costs__',
+    phone: '',
+    whatsapp: '',
+    paid_delivery_charge: 0,
+    free_delivery_min_order: 0,
+    delivery_slots: [{ costs }],
+    price_step: 5,
+    reminder_minutes: 10,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export function mapAdminDashboardOrderRow(row?: Record<string, unknown> | null): string[] {
+  if (!row) return [];
+  const slots = Array.isArray(row.delivery_slots) ? row.delivery_slots : [];
+  const raw = slots[0];
+  if (!raw || typeof raw !== 'object') return [];
+  const list = (raw as Record<string, unknown>).order;
+  if (!Array.isArray(list)) return [];
+  return list.map((x) => String(x)).filter((s) => s.trim().length > 0);
+}
+
+export function buildAdminDashboardOrderPayload(order: string[]) {
+  return {
+    id: 'admin_dashboard_order',
+    is_open: true,
+    shop_name: '__admin_dashboard_order__',
+    phone: '',
+    whatsapp: '',
+    paid_delivery_charge: 0,
+    free_delivery_min_order: 0,
+    delivery_slots: [{ order }],
+    price_step: 5,
+    reminder_minutes: 10,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+const VOICE_TAG_RE = /\n?\[\[VOICE_NOTE:(data:[^\]\s]+)\]\]/;
+const GPS_TAG_RE = /\n?\[\[GPS:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\]\]/;
+
+/** Embed voice data URL and/or GPS coordinates cleanly inside list_text as fallback when dedicated columns aren't migrated yet */
+export function encodeQuickOrderListText(
+  listText: string,
+  voiceDataUrl?: string,
+  lat?: number | null,
+  lng?: number | null
+): string {
+  const parts: string[] = [];
+  if (listText.trim()) parts.push(listText.trim());
+  if (typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+    parts.push(`[[GPS:${lat.toFixed(6)},${lng.toFixed(6)}]]`);
+  }
+  if (voiceDataUrl && voiceDataUrl.startsWith('data:')) {
+    parts.push(`[[VOICE_NOTE:${voiceDataUrl}]]`);
+  }
+  return parts.join('\n');
+}
+
+export function mapQuickOrderRow(row: Record<string, unknown>): QuickOrderRequest {
+  const rawStatus = String(row.status ?? 'pending');
+  const status: QuickOrderStatus =
+    rawStatus === 'reviewed' || rawStatus === 'confirmed' || rawStatus === 'cancelled'
+      ? rawStatus
+      : 'pending';
+
+  let listText = String(row.list_text ?? '');
+  let voiceDataUrl = String(row.voice_data_url ?? '');
+  let lat: number | null =
+    typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : null;
+  let lng: number | null =
+    typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : null;
+
+  const voiceMatch = listText.match(VOICE_TAG_RE);
+  if (voiceMatch) {
+    if (!voiceDataUrl) voiceDataUrl = voiceMatch[1];
+    listText = listText.replace(VOICE_TAG_RE, '').trim();
+  }
+
+  const gpsMatch = listText.match(GPS_TAG_RE);
+  if (gpsMatch) {
+    if (lat === null || lng === null) {
+      lat = parseFloat(gpsMatch[1]);
+      lng = parseFloat(gpsMatch[2]);
+    }
+    listText = listText.replace(GPS_TAG_RE, '').trim();
+  }
+
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    customerName: String(row.customer_name ?? 'কাস্টমার'),
+    customerPhone: String(row.customer_phone ?? ''),
+    addressText: String(row.address_text ?? ''),
+    listText,
+    imageDataUrl: String(row.image_data_url ?? ''),
+    voiceDataUrl,
+    lat,
+    lng,
+    preferredTime: String(row.preferred_time ?? ''),
+    status,
+    adminNote: String(row.admin_note ?? ''),
+    createdAt: (row.created_at as string | null) ?? null,
+    updatedAt: (row.updated_at as string | null) ?? null,
+  };
+}
+
+export function mapAutoBasketRow(row: Record<string, unknown>): AutoBasket {
+  const rawFreq = String(row.frequency ?? 'weekly');
+  const frequency: AutoBasketFrequency =
+    rawFreq === 'daily' || rawFreq === 'monthly' ? rawFreq : 'weekly';
+  const rawItems = Array.isArray(row.items) ? row.items : [];
+  const items: AutoBasketItem[] = rawItems
+    .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+    .map((it) => ({
+      productId: String(it.productId ?? ''),
+      name: String(it.name ?? ''),
+      unit: (it.unit as AutoBasketItem['unit']) ?? 'kg',
+      qty: Math.max(0.25, Number(it.qty ?? 1)),
+      prepNote: it.prepNote ? String(it.prepNote) : undefined,
+    }))
+    .filter((it) => it.productId.length > 0);
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    customerName: String(row.customer_name ?? 'কাস্টমার'),
+    customerPhone: String(row.customer_phone ?? ''),
+    title: String(row.title ?? 'অটো বাজার'),
+    frequency,
+    dayLabel: String(row.day_label ?? ''),
+    preferredTime: String(row.preferred_time ?? ''),
+    addressText: String(row.address_text ?? ''),
+    items,
+    isActive: typeof row.is_active === 'boolean' ? row.is_active : true,
+    createdAt: (row.created_at as string | null) ?? null,
+    updatedAt: (row.updated_at as string | null) ?? null,
+  };
+}
+
 
 
 

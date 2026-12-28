@@ -115,6 +115,16 @@ export interface CartItem {
   price: number;
   imageUrl: string;
   iconKey: string;
+  prepNote?: string;
+  isQuickList?: boolean;
+  quickListText?: string;
+  quickListVoiceUrl?: string;
+  quickListImageUrl?: string;
+  quickListPreferredTime?: string;
+  quickOrderId?: string;
+  quickListLat?: number | null;
+  quickListLng?: number | null;
+  quickListAddressText?: string;
 }
 
 export interface OrderItem {
@@ -124,6 +134,24 @@ export interface OrderItem {
   qty: number;
   price: number;
   lineTotal: number;
+  prepNote?: string;
+  isQuickList?: boolean;
+  quickListText?: string;
+  quickListVoiceUrl?: string;
+  quickListImageUrl?: string;
+  quickListPreferredTime?: string;
+  quickOrderId?: string;
+}
+
+export function isQuickListItem(item?: { productId?: string; isQuickList?: boolean } | null): boolean {
+  if (!item) return false;
+  return Boolean(item.isQuickList || (item.productId && item.productId.startsWith('quick_list_')));
+}
+
+export function isQuickListOrder(order?: { items?: OrderItem[]; note?: string } | null): boolean {
+  if (!order) return false;
+  if (Array.isArray(order.items) && order.items.some((it) => isQuickListItem(it))) return true;
+  return Boolean(order.note && order.note.includes('[কুইক লিস্ট অর্ডার]'));
 }
 
 export interface Order {
@@ -185,7 +213,13 @@ export interface ShopSettings {
   policies: PoliciesConfig;
   areasConfig: AreasConfig;
   publicReviewsEnabled?: boolean;
+  quickListEnabled?: boolean;
+  autoBasketEnabled?: boolean;
+  favoritesEnabled?: boolean;
   customerIntro?: CustomerIntroConfig;
+  coupons?: CouponCode[];
+  productCosts?: Record<string, number>;
+  adminDashboardOrder?: string[];
   lastPriceUpdateAt?: string | null;
   updatedAt?: string | null;
 }
@@ -500,6 +534,9 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'updatedAt' | 'lastPriceUpdate
     allowUnassignedDiscount: false,
   },
   publicReviewsEnabled: true,
+  quickListEnabled: true,
+  autoBasketEnabled: true,
+  favoritesEnabled: true,
   customerIntro: {
     mode: 'cartoon',
     mediaUrl: '',
@@ -782,6 +819,66 @@ export interface OrderMessage {
   readAt?: string | null;
   readBy?: string | null;
   createdAt?: string | null;
+}
+
+export type CouponDiscountType = 'fixed' | 'percent';
+
+export interface CouponCode {
+  id: string;
+  code: string;
+  type: CouponDiscountType;
+  value: number;
+  minOrder: number;
+  maxDiscount: number; // 0 = no cap
+  isActive: boolean;
+  expiresAt?: string | null;
+  note?: string;
+}
+
+export type QuickOrderStatus = 'pending' | 'reviewed' | 'confirmed' | 'cancelled';
+
+export interface QuickOrderRequest {
+  id: string;
+  userId: string;
+  customerName: string;
+  customerPhone: string;
+  addressText: string;
+  listText: string;
+  imageDataUrl: string;
+  voiceDataUrl?: string;
+  lat?: number | null;
+  lng?: number | null;
+  preferredTime: string;
+  status: QuickOrderStatus;
+  adminNote: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export type AutoBasketFrequency = 'daily' | 'weekly' | 'monthly';
+
+export interface AutoBasketItem {
+  productId: string;
+  name: string;
+  unit: VegUnit;
+  qty: number;
+  prepNote?: string;
+}
+
+export interface AutoBasket {
+  id: string;
+  userId: string;
+  customerName: string;
+  customerPhone: string;
+  title: string;
+  frequency: AutoBasketFrequency;
+  dayLabel: string;
+  preferredTime: string;
+  addressText: string;
+  items: AutoBasketItem[];
+  isActive: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 }
 
 

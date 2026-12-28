@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { X, Trash2, Check, Coins } from 'lucide-react';
-import type { Product, ShopSettings } from '../../types';
+import { getProductMarket, type Product, type ShopSettings } from '../../types';
 import { roundMoney } from '../../utils/bengali';
+import { getPrepPresetsForMarket } from '../../utils/commerce';
 import { estimateProductPoints } from '../../utils/loyalty';
 import { getProductDiscount } from '../../utils/pricing';
 import { useLanguage } from '../../context/LanguageContext';
@@ -18,7 +19,8 @@ interface QtyPickerSheetProps {
   userId?: string | null;
   nowMs?: number;
   initialQty?: number;
-  onConfirm: (qty: number) => void;
+  initialPrepNote?: string;
+  onConfirm: (qty: number, prepNote?: string) => void;
   onRemove?: () => void;
   onClose: () => void;
 }
@@ -39,6 +41,7 @@ export const QtyPickerSheet: React.FC<QtyPickerSheetProps> = ({
   userId,
   nowMs,
   initialQty,
+  initialPrepNote,
   onConfirm,
   onRemove,
   onClose,
@@ -49,6 +52,9 @@ export const QtyPickerSheet: React.FC<QtyPickerSheetProps> = ({
   const defaultQty = initialQty ?? (product.unit === 'kg' ? Math.max(product.minOrder, 0.5) : Math.max(product.minOrder, 1));
   const [qty, setQty] = useState<number>(defaultQty);
   const [customInput, setCustomInput] = useState<string>(String(defaultQty));
+  const [prepNote, setPrepNote] = useState<string>(initialPrepNote || '');
+  const market = getProductMarket(product);
+  const prepPresets = getPrepPresetsForMarket(market);
 
   const maxStock = product.stockQty >= 0 ? product.stockQty : Infinity;
   const disc = getProductDiscount(product, settings, { userId, nowMs });
@@ -72,7 +78,7 @@ export const QtyPickerSheet: React.FC<QtyPickerSheetProps> = ({
 
   const handleSubmit = () => {
     if (qty <= 0 || isOverStock || isBelowMin) return;
-    onConfirm(Number(qty.toFixed(2)));
+    onConfirm(Number(qty.toFixed(2)), prepNote.trim() || undefined);
   };
 
   return (
@@ -200,6 +206,42 @@ export const QtyPickerSheet: React.FC<QtyPickerSheetProps> = ({
                 {tr('দুঃখিত, মজুতের চেয়ে বেশি দেওয়া যাবে না', 'Sorry, cannot exceed available stock')} ({formatQtyLang(product.stockQty, product.unit)})
               </p>
             )}
+          </div>
+
+          {/* Cutting / Preparation preference */}
+          <div className="space-y-2">
+            <p className="text-sm font-semibold text-[#111B21]">
+              {market === 'fish' || market === 'meat'
+                ? tr('কাটার পদ্ধতি / প্রস্তুতির নোট (ঐচ্ছিক)', 'Cutting / Prep Preference (Optional)')
+                : tr('বাছাই ও প্রস্তুতির নোট (ঐচ্ছিক)', 'Selection / Prep Note (Optional)')}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {prepPresets.map((preset) => {
+                const label = tr(preset.bn, preset.en);
+                const selected = prepNote.trim() === preset.bn || prepNote.trim() === label;
+                return (
+                  <button
+                    key={preset.bn}
+                    type="button"
+                    onClick={() => setPrepNote(selected ? '' : preset.bn)}
+                    className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                      selected
+                        ? 'bg-[#075E54] text-white border-[#075E54]'
+                        : 'bg-[#F6F8F7] text-[#111B21] border-slate-200 hover:border-[#128C7E]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="text"
+              value={prepNote}
+              onChange={(e) => setPrepNote(e.target.value)}
+              placeholder={tr('অথবা নিজের পছন্দ লিখুন...', 'Or write your preference...')}
+              className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-xs focus:border-[#128C7E]"
+            />
           </div>
 
           {/* Calculated summary */}

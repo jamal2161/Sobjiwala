@@ -31,7 +31,7 @@ import {
   SEED_PRODUCTS,
   SEED_READY_TO_COOK_PRODUCTS,
 } from '../../data/seedProducts';
-import { buildStoreConfigPayload, supabase } from '../../lib/supabase';
+import { buildProductCostsPayload, buildStoreConfigPayload, supabase } from '../../lib/supabase';
 import { getProductDiscount } from '../../utils/pricing';
 import { VegVisual } from '../VegVisual';
 import { ScrollableTabBar } from '../ScrollableTabBar';
@@ -55,6 +55,7 @@ const EMPTY_FORM = {
   category: 'fruit' as VegCategory,
   unit: 'kg' as VegUnit,
   price: 50,
+  costPrice: 0,
   minOrder: 0.25,
   stockQty: -1,
   isAvailable: true,
@@ -120,6 +121,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
       category: p.category,
       unit: p.unit,
       price: p.price,
+      costPrice: Number(settings.productCosts?.[p.id] ?? 0),
       minOrder: p.minOrder,
       stockQty: p.stockQty,
       isAvailable: p.isAvailable,
@@ -227,18 +229,35 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
       } else {
         delete nextDiscounts[targetId];
       }
-      const nextSettings: ShopSettings = { ...settings, productDiscounts: nextDiscounts };
-      const { error: cfgErr } = await supabase.from('settings').upsert(
-        buildStoreConfigPayload({
-          discountEnabled: nextSettings.discountEnabled,
-          discountStartAt: nextSettings.discountStartAt ?? null,
-          discountEndAt: nextSettings.discountEndAt ?? null,
-          discountReminderVersion: nextSettings.discountReminderVersion ?? 0,
-          shopClosedNotice: nextSettings.shopClosedNotice,
-          productDiscounts: nextSettings.productDiscounts,
-        })
-      );
-      if (!cfgErr) {
+      const nextCosts = { ...(settings.productCosts || {}) };
+      const safeCost = Math.max(0, Number(form.costPrice) || 0);
+      if (safeCost > 0) {
+        nextCosts[targetId] = safeCost;
+      } else {
+        delete nextCosts[targetId];
+      }
+      const nextSettings: ShopSettings = {
+        ...settings,
+        productDiscounts: nextDiscounts,
+        productCosts: nextCosts,
+      };
+      const [{ error: cfgErr }, { error: costErr }] = await Promise.all([
+        supabase.from('settings').upsert(
+          buildStoreConfigPayload({
+            discountEnabled: nextSettings.discountEnabled,
+            discountStartAt: nextSettings.discountStartAt ?? null,
+            discountEndAt: nextSettings.discountEndAt ?? null,
+            discountReminderVersion: nextSettings.discountReminderVersion ?? 0,
+            shopClosedNotice: nextSettings.shopClosedNotice,
+            productDiscounts: nextSettings.productDiscounts,
+            quickListEnabled: nextSettings.quickListEnabled,
+            autoBasketEnabled: nextSettings.autoBasketEnabled,
+            favoritesEnabled: nextSettings.favoritesEnabled,
+          })
+        ),
+        supabase.from('settings').upsert(buildProductCostsPayload(nextCosts)),
+      ]);
+      if (!cfgErr || !costErr) {
         onSettingsChange(nextSettings);
       }
 
@@ -785,6 +804,42 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
             </div>
           </div>
 
+          {/* Cost Price (for profit calculation & wholesale purchase list) */}
+          <div className="p-4 rounded-2xl bg-emerald-50/50 border border-[#075E54]/20 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-sm font-bold text-[#111B21]">
+                {tr('ক্রয়মূল্য / কেনা দাম (৳)', 'Cost Price (৳)')}
+              </label>
+              {Number(form.costPrice) > 0 && (
+                <span
+                  className={`px-2 py-0.5 rounded-lg text-[11px] font-bold tabular-nums ${
+                    Number(form.price) - Number(form.costPrice) >= 0
+                      ? 'bg-[#DCF8C6] text-[#075E54]'
+                      : 'bg-red-100 text-red-700'
+                  }`}
+                >
+                  {tr('প্রতি ইউনিটে লাভ:', 'Profit/unit:')}{' '}
+                  {taka(Math.round((Number(form.price) - Number(form.costPrice)) * 100) / 100)}
+                </span>
+              )}
+            </div>
+            <input
+              type="number"
+              min={0}
+              step="0.5"
+              value={form.costPrice}
+              onChange={(e) => setForm({ ...form, costPrice: Number(e.target.value) })}
+              placeholder="0"
+              className="w-full min-h-[44px] px-3.5 rounded-2xl border border-slate-300 bg-white text-sm font-bold tabular-nums"
+            />
+            <p className="text-[11px] text-[#54656F]">
+              {tr(
+                'নিট লাভের রিপোর্ট ও পাইকারি বাজারের লিস্টের আনুমানিক খরচ হিসাব করতে ব্যবহৃত হবে (কাস্টমার দেখবে না)।',
+                'Used only for Profit Report & Wholesale Purchase List (hidden from customers).'
+              )}
+            </p>
+          </div>
+
           {/* Per-Product Discount Section */}
           <div className="p-4 rounded-2xl bg-rose-50/50 border border-rose-200/80 space-y-3">
             <div className="flex items-center justify-between gap-3">
@@ -1240,6 +1295,13 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
                         }`}>
                           <Percent className="w-2.5 h-2.5" />
                           {disc.hasDiscount ? tr(disc.labelBn, disc.labelEn) : tr('ছাড় সেট (লুকানো)', 'Discount set (hidden)')}
+                        </span>
+                      )}
+                      {Number(settings.productCosts?.[p.id] ?? 0) > 0 && (
+                        <span className="inline-flex items-center ml-1 px-1.5 py-0.5 rounded-md bg-emerald-50 text-[#075E54] text-[10px] font-bold tabular-nums">
+                          {tr('কেনা:', 'Cost:')} {taka(Number(settings.productCosts?.[p.id] ?? 0))} ·{' '}
+                          {tr('লাভ:', 'Profit:')}{' '}
+                          {taka(Math.round((disc.finalPrice - Number(settings.productCosts?.[p.id] ?? 0)) * 100) / 100)}
                         </span>
                       )}
                     </div>

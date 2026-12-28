@@ -14,6 +14,20 @@ declare global {
 
 const LAUNCH_PORTAL_KEY = 'sobjiwala_pwa_launch_portal';
 
+function checkIsStandaloneNow(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia('(display-mode: standalone)').matches) return true;
+    if (window.matchMedia('(display-mode: fullscreen)').matches) return true;
+    if (window.matchMedia('(display-mode: minimal-ui)').matches) return true;
+    if ((window.navigator as unknown as { standalone?: boolean }).standalone === true) return true;
+    if (document.referrer && document.referrer.startsWith('android-app://')) return true;
+  } catch {
+    // Ignore matchMedia errors
+  }
+  return false;
+}
+
 function detectStandaloneLaunchPortal(): AppPortal | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -51,6 +65,27 @@ function detectStandaloneLaunchPortal(): AppPortal | null {
   return null;
 }
 
+function getInitialInstallState(portal: AppPortal): { isInstalled: boolean; inWrongStandalone: boolean } {
+  if (typeof window === 'undefined') {
+    return { isInstalled: false, inWrongStandalone: false };
+  }
+  if (!checkIsStandaloneNow()) {
+    return { isInstalled: false, inWrongStandalone: false };
+  }
+  const launchPortal = detectStandaloneLaunchPortal();
+  if (launchPortal) {
+    return {
+      isInstalled: launchPortal === portal,
+      inWrongStandalone: launchPortal !== portal,
+    };
+  }
+  // Legacy standalone window: treat customer app as matching
+  return {
+    isInstalled: portal === 'customer',
+    inWrongStandalone: portal !== 'customer',
+  };
+}
+
 export function usePWAInstall(portal: AppPortal = 'customer') {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() => {
     if (typeof window !== 'undefined' && window.__pwaDeferredPrompt) {
@@ -58,34 +93,18 @@ export function usePWAInstall(portal: AppPortal = 'customer') {
     }
     return null;
   });
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [inWrongStandalone, setInWrongStandalone] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
+  // Initialize synchronously so installed PWAs NEVER flash the "Install App" popup on first paint
+  const [installState, setInstallState] = useState(() => getInitialInstallState(portal));
+  const [isIOS, setIsIOS] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
+  });
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-
-    if (isStandalone) {
-      const launchPortal = detectStandaloneLaunchPortal();
-      if (launchPortal) {
-        setIsInstalled(launchPortal === portal);
-        setInWrongStandalone(launchPortal !== portal);
-      } else {
-        // Legacy standalone window (installed before /customer scope separation):
-        // Treat only the customer app as matching; rider/admin opened inside it are NOT installed separately!
-        setIsInstalled(portal === 'customer');
-        setInWrongStandalone(portal !== 'customer');
-      }
-    } else {
-      setIsInstalled(false);
-      setInWrongStandalone(false);
-    }
+    setInstallState(getInitialInstallState(portal));
 
     const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIOS(isIOSDevice);
+    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
 
     if (window.__pwaDeferredPrompt) {
       setDeferredPrompt(window.__pwaDeferredPrompt);
@@ -104,20 +123,30 @@ export function usePWAInstall(portal: AppPortal = 'customer') {
     };
 
     const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setInWrongStandalone(false);
+      setInstallState({ isInstalled: true, inWrongStandalone: false });
       setDeferredPrompt(null);
       window.__pwaDeferredPrompt = null;
+    };
+
+    const mq = window.matchMedia?.('(display-mode: standalone)');
+    const handleDisplayModeChange = () => {
+      setInstallState(getInitialInstallState(portal));
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('pwa-prompt-ready', handlePromptReady);
     window.addEventListener('appinstalled', handleAppInstalled);
+    if (mq && typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', handleDisplayModeChange);
+    }
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('pwa-prompt-ready', handlePromptReady);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      if (mq && typeof mq.removeEventListener === 'function') {
+        mq.removeEventListener('change', handleDisplayModeChange);
+      }
     };
   }, [portal]);
 
@@ -127,8 +156,7 @@ export function usePWAInstall(portal: AppPortal = 'customer') {
     await promptEvent.prompt();
     const { outcome } = await promptEvent.userChoice;
     if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setInWrongStandalone(false);
+      setInstallState({ isInstalled: true, inWrongStandalone: false });
       setDeferredPrompt(null);
       window.__pwaDeferredPrompt = null;
       return true;
@@ -138,8 +166,8 @@ export function usePWAInstall(portal: AppPortal = 'customer') {
 
   return {
     isInstallable: Boolean(deferredPrompt),
-    isInstalled,
-    inWrongStandalone,
+    isInstalled: installState.isInstalled,
+    inWrongStandalone: installState.inWrongStandalone,
     isIOS,
     install,
   };

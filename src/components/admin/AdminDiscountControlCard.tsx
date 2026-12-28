@@ -63,6 +63,9 @@ export const AdminDiscountControlCard: React.FC<AdminDiscountControlCardProps> =
           discountReminderVersion: nextSettings.discountReminderVersion ?? 0,
           shopClosedNotice: nextSettings.shopClosedNotice,
           productDiscounts: nextSettings.productDiscounts,
+          quickListEnabled: nextSettings.quickListEnabled,
+          autoBasketEnabled: nextSettings.autoBasketEnabled,
+          favoritesEnabled: nextSettings.favoritesEnabled,
         })
       );
       if (error) throw error;
@@ -119,6 +122,9 @@ export const AdminDiscountControlCard: React.FC<AdminDiscountControlCardProps> =
           discountReminderVersion: nextSettings.discountReminderVersion ?? 0,
           shopClosedNotice: nextSettings.shopClosedNotice,
           productDiscounts: nextSettings.productDiscounts,
+          quickListEnabled: nextSettings.quickListEnabled,
+          autoBasketEnabled: nextSettings.autoBasketEnabled,
+          favoritesEnabled: nextSettings.favoritesEnabled,
         })
       );
       if (error) throw error;
@@ -170,6 +176,9 @@ export const AdminDiscountControlCard: React.FC<AdminDiscountControlCardProps> =
           discountReminderVersion: nextVersion,
           shopClosedNotice: nextSettings.shopClosedNotice,
           productDiscounts: nextSettings.productDiscounts,
+          quickListEnabled: nextSettings.quickListEnabled,
+          autoBasketEnabled: nextSettings.autoBasketEnabled,
+          favoritesEnabled: nextSettings.favoritesEnabled,
         })
       );
       if (error) throw error;

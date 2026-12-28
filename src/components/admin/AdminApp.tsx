@@ -24,6 +24,11 @@ import {
   Wallet,
   PackageCheck,
   XCircle,
+  TicketPercent,
+  TrendingUp,
+  ShoppingBag,
+  FileImage,
+  CalendarSync,
 } from 'lucide-react';
 import {
   DEFAULT_COMBOS,
@@ -57,6 +62,7 @@ import {
 import { useAlarmSettings } from '../../hooks/useAlarmSettings';
 import { ActiveOrderAlarmOverlay } from '../ActiveOrderAlarmOverlay';
 import {
+  buildAdminDashboardOrderPayload,
   formatDisplayEmail,
   isPermissionDeniedError,
   isSchemaMissingError,
@@ -92,8 +98,75 @@ import { LogoutConfirmModal } from '../LogoutConfirmModal';
 import { AdminShareQRModal } from '../AppShareQRHub';
 import { restoreScrollPosition, scrollToTopInstant } from '../../utils/scroll';
 import { AccountsAuditPage } from '../../features/accounts-audit/AccountsAuditPage';
+import { AdminCouponsView } from './AdminCouponsView';
+import { AdminProfitReportView } from './AdminProfitReportView';
+import { AdminPurchaseListView } from './AdminPurchaseListView';
+import { AdminQuickOrdersView } from './AdminQuickOrdersView';
+import { AdminAutoBasketsView } from './AdminAutoBasketsView';
+import { AdminSortableCardsGrid, type AdminDashboardCardItem } from './AdminSortableCardsGrid';
 
-type AdminScreen = 'home' | 'orders' | 'pricing' | 'products' | 'combos' | 'promo' | 'intro' | 'areas' | 'policies' | 'referrals' | 'feedback' | 'cash' | 'reports' | 'settings' | 'accounts_audit';
+const ADMIN_CARD_ORDER_STORAGE_KEY = 'sobjiwala_admin_dashboard_order_v1';
+
+const DEFAULT_ADMIN_CARD_ORDER: string[] = [
+  'orders',
+  'pricing',
+  'products',
+  'combos',
+  'promo',
+  'intro',
+  'feedback',
+  'cash',
+  'reports',
+  'accounts_audit',
+  'areas',
+  'coupons',
+  'purchase_list',
+  'profit',
+  'quick_orders',
+  'auto_baskets',
+  'policies',
+  'referrals',
+];
+
+function normalizeAdminCardOrder(raw?: string[] | null): string[] {
+  const valid = new Set(DEFAULT_ADMIN_CARD_ORDER);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const id of raw) {
+      if (valid.has(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  for (const id of DEFAULT_ADMIN_CARD_ORDER) {
+    if (!seen.has(id)) out.push(id);
+  }
+  return out;
+}
+
+type AdminScreen =
+  | 'home'
+  | 'orders'
+  | 'pricing'
+  | 'products'
+  | 'combos'
+  | 'promo'
+  | 'intro'
+  | 'areas'
+  | 'policies'
+  | 'referrals'
+  | 'feedback'
+  | 'cash'
+  | 'reports'
+  | 'settings'
+  | 'accounts_audit'
+  | 'coupons'
+  | 'profit'
+  | 'purchase_list'
+  | 'quick_orders'
+  | 'auto_baskets';
 
 export const AdminApp: React.FC = () => {
   const { firebaseUser, profile, authReady, logout, schemaMissing } = useAuth();
@@ -124,6 +197,15 @@ export const AdminApp: React.FC = () => {
   const [reloadTick, setReloadTick] = useState(0);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [cardOrder, setCardOrder] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(ADMIN_CARD_ORDER_STORAGE_KEY);
+      if (raw) return normalizeAdminCardOrder(JSON.parse(raw) as string[]);
+    } catch {
+      // ignore
+    }
+    return [...DEFAULT_ADMIN_CARD_ORDER];
+  });
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const knownPendingIdsRef = useRef<Set<string> | null>(null);
@@ -420,7 +502,7 @@ export const AdminApp: React.FC = () => {
       const { data, error } = await supabase
         .from('settings')
         .select('*')
-        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config', 'customer_intro']);
+        .in('id', ['shop', 'promo', 'loyalty', 'store_config', 'combos', 'delivery_modes', 'policies', 'areas', 'reviews_config', 'customer_intro', 'coupons', 'product_costs', 'admin_dashboard_order']);
       if (!active) return;
       if (error) {
         if (isPermissionDeniedError(error)) {
@@ -430,7 +512,17 @@ export const AdminApp: React.FC = () => {
       }
       if (!data) return;
       const rows = data as Array<Record<string, unknown>>;
+      const merged = mergeAllSettingsRows(settings, rows);
       setSettings((prev) => mergeAllSettingsRows(prev, rows));
+      if (Array.isArray(merged.adminDashboardOrder) && merged.adminDashboardOrder.length > 0) {
+        const nextOrder = normalizeAdminCardOrder(merged.adminDashboardOrder);
+        setCardOrder(nextOrder);
+        try {
+          window.localStorage.setItem(ADMIN_CARD_ORDER_STORAGE_KEY, JSON.stringify(nextOrder));
+        } catch {
+          // ignore
+        }
+      }
       const combosRow = rows.find((r) => r.id === 'combos');
       const promoRow = rows.find((r) => r.id === 'promo');
       if (combosRow) setCombos(mapCombosRow(combosRow));
@@ -927,13 +1019,18 @@ export const AdminApp: React.FC = () => {
       <div className="flex-1 flex w-full">
         {/* Desktop Admin Sidebar */}
         <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-white border-r border-slate-200 px-3 py-4 gap-1 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto">
-          {(
-            [
+          {(() => {
+            const sidebarItems: Array<{ id: AdminScreen; label: string; icon: React.ComponentType<{ className?: string }> }> = [
               { id: 'home', label: tr('ড্যাশবোর্ড', 'Dashboard'), icon: Home },
               { id: 'orders', label: tr('নতুন অর্ডার', 'Orders'), icon: ClipboardList },
               { id: 'pricing', label: tr('আজকের দাম ও স্টক', 'Prices & Stock'), icon: Banknote },
               { id: 'products', label: tr('পণ্য তালিকা', 'Products'), icon: PackagePlus },
               { id: 'combos', label: tr('কম্বো প্যাকেজ', 'Combos'), icon: Package },
+              { id: 'coupons', label: tr('কুপন ও প্রোমো', 'Coupons'), icon: TicketPercent },
+              { id: 'quick_orders', label: tr('কুইক লিস্ট অর্ডার', 'Quick Lists'), icon: FileImage },
+              { id: 'auto_baskets', label: tr('অটো বাজার', 'Auto-Baskets'), icon: CalendarSync },
+              { id: 'purchase_list', label: tr('পাইকারি লিস্ট', 'Purchase List'), icon: ShoppingBag },
+              { id: 'profit', label: tr('লাভের রিপোর্ট', 'Profit Report'), icon: TrendingUp },
               { id: 'cash', label: tr('রাইডার ক্যাশ হিসাব', 'Rider Cash'), icon: Wallet },
               { id: 'reports', label: tr('হিসাব ও রিপোর্ট', 'Reports'), icon: BarChart3 },
               { id: 'feedback', label: tr('রিভিউ ও অভিযোগ', 'Feedback'), icon: MessageSquareText },
@@ -942,8 +1039,15 @@ export const AdminApp: React.FC = () => {
               { id: 'referrals', label: tr('রেফার ও আয়', 'Referrals'), icon: Gift },
               { id: 'policies', label: tr('নীতিমালা', 'Policies'), icon: FileText },
               { id: 'settings', label: tr('সেটিংস', 'Settings'), icon: Settings },
-            ] as Array<{ id: AdminScreen; label: string; icon: React.ComponentType<{ className?: string }> }>
-          ).map((item) => {
+            ];
+            const orderIdx = (id: AdminScreen) => {
+              if (id === 'home') return -1;
+              if (id === 'settings') return 9999;
+              const i = cardOrder.indexOf(id);
+              return i === -1 ? 999 : i;
+            };
+            return [...sidebarItems].sort((a, b) => orderIdx(a.id) - orderIdx(b.id));
+          })().map((item) => {
             const Icon = item.icon;
             const active = screen === item.id;
             return (
@@ -1086,329 +1190,467 @@ export const AdminApp: React.FC = () => {
               </button>
             </div>
 
-            {/* Big Admin Action Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* 1. New Orders */}
-              <button
-                type="button"
-                onClick={() => openOrdersWithFilter('pending')}
-                className="relative bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-red-50 text-red-700 flex items-center justify-center shrink-0">
-                  <ClipboardList className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('নতুন অর্ডার', 'Orders')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('গ্রহণ, প্রত্যাখ্যান, ম্যাপ ও প্যাকিং তালিকা', 'Accept, reject, assign riders & packing list')}
-                  </p>
-                </div>
-                {todayStats.newOrdersCount > 0 && (
-                  <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-red-600 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
-                    {num(todayStats.newOrdersCount)}
-                  </span>
-                )}
-              </button>
+            {/* Big Admin Action Cards (Customizable Drag & Drop Order) */}
+            {(() => {
+              const persistCardOrder = (nextOrder: string[], toastMsg?: string) => {
+                const normalized = normalizeAdminCardOrder(nextOrder);
+                setCardOrder(normalized);
+                try {
+                  window.localStorage.setItem(ADMIN_CARD_ORDER_STORAGE_KEY, JSON.stringify(normalized));
+                } catch {
+                  // ignore
+                }
+                void supabase
+                  .from('settings')
+                  .upsert(buildAdminDashboardOrderPayload(normalized), { onConflict: 'id' });
+                if (toastMsg) showToast(toastMsg, 'success');
+              };
 
-              {/* 2. Today's Prices & Stock */}
-              <button
-                type="button"
-                onClick={() => openScreen('pricing')}
-                className="bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-[#E8F5E9] text-[#075E54] flex items-center justify-center shrink-0">
-                  <Banknote className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('আজকের দাম ও স্টক', 'Prices & Stock')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('এক স্ক্রিনে সব পণ্যের দাম ও আছে/নেই আপডেট', 'Update all prices & availability in one screen')}
-                  </p>
-                </div>
-              </button>
+              const cardDefs: Record<string, AdminDashboardCardItem> = {
+                orders: {
+                  id: 'orders',
+                  onClick: () => openOrdersWithFilter('pending'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-red-50 text-red-700 flex items-center justify-center shrink-0">
+                        <ClipboardList className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('নতুন অর্ডার', 'Orders')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('গ্রহণ, প্রত্যাখ্যান, ম্যাপ ও প্যাকিং তালিকা', 'Accept, reject, assign riders & packing list')}
+                        </p>
+                      </div>
+                      {todayStats.newOrdersCount > 0 && (
+                        <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-red-600 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
+                          {num(todayStats.newOrdersCount)}
+                        </span>
+                      )}
+                    </>
+                  ),
+                },
+                pricing: {
+                  id: 'pricing',
+                  onClick: () => openScreen('pricing'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-[#E8F5E9] text-[#075E54] flex items-center justify-center shrink-0">
+                        <Banknote className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('আজকের দাম ও স্টক', 'Prices & Stock')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('এক স্ক্রিনে সব পণ্যের দাম ও আছে/নেই আপডেট', 'Update all prices & availability in one screen')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                products: {
+                  id: 'products',
+                  onClick: () => openScreen('products'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                        <PackagePlus className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('পণ্য যোগ / এডিট', 'Add / Edit Products')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('নতুন পণ্য, ছবি, বাজার, ডিসকাউন্ট ও একক', 'New items, photos, discounts & units')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                combos: {
+                  id: 'combos',
+                  onClick: () => openScreen('combos'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-violet-50 text-violet-700 flex items-center justify-center shrink-0">
+                        <Package className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('কম্বো প্যাকেজ', 'Combo Packages')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('ফ্যামিলি, ব্যাচেলর, ডিসকাউন্ট ও রেডি টু কুক কম্বো', 'Family, Bachelor, Discount & Ready to Cook')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                promo: {
+                  id: 'promo',
+                  onClick: () => openScreen('promo'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                        <Megaphone className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                            {tr('বিজ্ঞাপন ও অফার', 'Ads & Offers')}
+                          </h2>
+                          <span
+                            className={`text-xs font-bold px-2.5 py-0.5 rounded-lg ${
+                              promo.isActive
+                                ? 'bg-[#E8F5E9] text-[#075E54]'
+                                : 'bg-slate-100 text-[#54656F]'
+                            }`}
+                          >
+                            {promo.isActive ? tr('চালু', 'Active') : tr('বন্ধ', 'Off')}
+                          </span>
+                        </div>
+                        <p className="text-sm text-[#54656F] mt-1 line-clamp-1">
+                          {promo.title || tr('হোম পেজে দৈনিক বিজ্ঞাপন দিন ও নোটিফিকেশন পাঠান', 'Publish daily banners & send offer alerts')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                intro: {
+                  id: 'intro',
+                  onClick: () => openScreen('intro'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                        <Clapperboard className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                            {tr('ইন্ট্রো ভিডিও / পোস্টার', 'Intro Video / Poster')}
+                          </h2>
+                          <span
+                            className={`text-xs font-bold px-2.5 py-0.5 rounded-lg ${
+                              settings.customerIntro?.mode === 'off'
+                                ? 'bg-slate-100 text-[#54656F]'
+                                : 'bg-indigo-50 text-indigo-700'
+                            }`}
+                          >
+                            {settings.customerIntro?.mode === 'video'
+                              ? tr('ভিডিও', 'Video')
+                              : settings.customerIntro?.mode === 'image'
+                              ? tr('পোস্টার', 'Poster')
+                              : settings.customerIntro?.mode === 'off'
+                              ? tr('বন্ধ', 'Off')
+                              : tr('কার্টুন', 'Cartoon')}
+                          </span>
+                        </div>
+                        <p className="text-sm text-[#54656F] mt-1 line-clamp-1">
+                          {tr('অ্যাপ খোলার শুরুতে ভিডিও, ব্যানার বা পোস্টার (স্কিপ বাটনসহ)', 'Startup video, banner or poster with skip countdown')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                feedback: {
+                  id: 'feedback',
+                  onClick: () => {
+                    setFeedbackSearchSeed('');
+                    openScreen('feedback');
+                  },
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
+                        <MessageSquareText className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('রিভিউ ও অভিযোগ', 'Reviews & Complaints')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('কে রিভিউ বা অভিযোগ দিয়েছে দেখুন ও উত্তর দিন', 'View customer identity, feedback & reply')}
+                        </p>
+                      </div>
+                      {todayStats.openFeedbackCount > 0 && (
+                        <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-rose-600 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
+                          {num(todayStats.openFeedbackCount)}
+                        </span>
+                      )}
+                    </>
+                  ),
+                },
+                cash: {
+                  id: 'cash',
+                  onClick: () => openScreen('cash'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                        <Wallet className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('রাইডার ক্যাশ হিসাব', 'Rider Cash Handovers')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {todayStats.pendingCashCount > 0
+                            ? tr(
+                                `${num(todayStats.pendingCashCount)}টি জমা (${taka(todayStats.pendingCashAmount)}) এক্সেপ্ট করার অপেক্ষায়`,
+                                `${num(todayStats.pendingCashCount)} handover (${taka(todayStats.pendingCashAmount)}) waiting to accept`
+                              )
+                            : tr('রাইডারের দেওয়া ক্যাশ দেখুন ও এক্সেপ্ট করুন', 'Review & accept cash handed over by riders')}
+                        </p>
+                      </div>
+                      {todayStats.pendingCashCount > 0 && (
+                        <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-amber-500 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
+                          {num(todayStats.pendingCashCount)}
+                        </span>
+                      )}
+                    </>
+                  ),
+                },
+                reports: {
+                  id: 'reports',
+                  onClick: () => openScreen('reports'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-[#E8F5E9] text-[#075E54] flex items-center justify-center shrink-0">
+                        <BarChart3 className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('হিসাব ও রিপোর্ট', 'Reports & Accounts')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('আজকের, গতকালের ও সপ্তাহের বিক্রি এবং সেরা পণ্যের রিপোর্ট', 'Daily, weekly sales & best-selling items report')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                accounts_audit: {
+                  id: 'accounts_audit',
+                  onClick: () => openScreen('accounts_audit'),
+                  className: 'bg-emerald-50/70 hover:bg-emerald-50 border border-emerald-200',
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-[#075E54] text-white flex items-center justify-center shrink-0">
+                        <Calculator className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('হিসাব ও অডিট', 'Accounts & Audit')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('ক্রয় লট, পচন খরচ, প্রকৃত নিট লাভ, রিসিট অডিট ও CSV', 'Purchase lots, spoilage, net profit, receipt audit & CSV')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                areas: {
+                  id: 'areas',
+                  onClick: () => openScreen('areas'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
+                        <MapPin className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('এলাকা ও গ্রুপ ডিসকাউন্ট', 'Areas & Zone Discounts')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('এলাকাভিত্তিক কাস্টমার গ্রুপ ও টার্গেটেড ছাড় নিয়ন্ত্রণ', 'Manage zones & targeted area discounts')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                coupons: {
+                  id: 'coupons',
+                  onClick: () => openScreen('coupons'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-[#075E54] flex items-center justify-center shrink-0">
+                        <TicketPercent className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('কুপন ও প্রোমো কোড', 'Coupons & Promo Codes')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('NEW50 বা % ছাড়ের কুপন তৈরি ও নিয়ন্ত্রণ করুন', 'Create & manage discount coupon codes')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                purchase_list: {
+                  id: 'purchase_list',
+                  onClick: () => openScreen('purchase_list'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                        <ShoppingBag className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('পাইকারি বাজারের লিস্ট', 'Wholesale Purchase List')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('সকল পেন্ডিং অর্ডারের মোট পণ্য তালিকা ও আনুমানিক খরচ', 'Aggregated buying list from active orders')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                profit: {
+                  id: 'profit',
+                  onClick: () => openScreen('profit'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                        <TrendingUp className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('ক্রয়মূল্য ও লাভের রিপোর্ট', 'Profit Margin Report')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('বিক্রি, ক্রয়মূল্য, ডেলিভারিসহ নিট লাভ ও হার দেখুন', 'Revenue, cost, gross & net profit breakdown')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                quick_orders: {
+                  id: 'quick_orders',
+                  onClick: () => openScreen('quick_orders'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                        <FileImage className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('কুইক লিস্ট অর্ডার', 'Quick List Orders')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('কাস্টমারদের পাঠানো লিস্টের ছবি ও ভয়েস/টেক্সট অর্ডার', 'Handwritten photo, voice & text list orders')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                auto_baskets: {
+                  id: 'auto_baskets',
+                  onClick: () => openScreen('auto_baskets'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                        <CalendarSync className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('অটো বাজার সাবস্ক্রিপশন', 'Auto-Basket Subscriptions')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('কাস্টমারদের দৈনিক, সাপ্তাহিক ও মাসিক বাজারের তালিকা', 'Customer recurring daily/weekly/monthly baskets')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                policies: {
+                  id: 'policies',
+                  onClick: () => openScreen('policies'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                        <FileText className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                          {tr('শর্তাবলী ও নীতিমালা', 'Terms & Policies')}
+                        </h2>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr('টার্মস, প্রাইভেসি, রিফান্ড ও ডেলিভারি পলিসি আপডেট', 'Edit terms, privacy, refund & delivery policies')}
+                        </p>
+                      </div>
+                    </>
+                  ),
+                },
+                referrals: {
+                  id: 'referrals',
+                  onClick: () => openScreen('referrals'),
+                  content: (
+                    <>
+                      <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-[#075E54] flex items-center justify-center shrink-0">
+                        <Gift className="w-8 h-8" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
+                            {tr('রেফার ও আয়', 'Refer & Earn')}
+                          </h2>
+                          <span
+                            className={`text-xs font-bold px-2.5 py-0.5 rounded-lg ${
+                              referralSettings.isEnabled && referralSettings.isVisibleToCustomers
+                                ? 'bg-[#E8F5E9] text-[#075E54]'
+                                : 'bg-slate-100 text-[#54656F]'
+                            }`}
+                          >
+                            {referralSettings.isEnabled
+                              ? referralSettings.isVisibleToCustomers
+                                ? tr('চালু', 'Active')
+                                : tr('ইনভিজিবল', 'Hidden')
+                              : tr('বন্ধ', 'Off')}
+                          </span>
+                        </div>
+                        <p className="text-sm text-[#54656F] mt-1">
+                          {tr(
+                            'পয়েন্ট সেটিংস, ন্যূনতম অর্ডার, লগ ও ভিজিবিলিটি নিয়ন্ত্রণ',
+                            'Rewards, min order, referral logs & visibility'
+                          )}
+                        </p>
+                      </div>
+                      {todayStats.pendingReferralsCount > 0 && (
+                        <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-amber-500 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
+                          {num(todayStats.pendingReferralsCount)}
+                        </span>
+                      )}
+                    </>
+                  ),
+                },
+              };
 
-              {/* 3. Add / Edit Products */}
-              <button
-                type="button"
-                onClick={() => openScreen('products')}
-                className="bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                  <PackagePlus className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('পণ্য যোগ / এডিট', 'Add / Edit Products')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('নতুন পণ্য, ছবি, বাজার, ডিসকাউন্ট ও একক', 'New items, photos, discounts & units')}
-                  </p>
-                </div>
-              </button>
+              const orderedCards = cardOrder
+                .map((id) => cardDefs[id])
+                .filter((c): c is AdminDashboardCardItem => Boolean(c));
+              const hasCustomOrder =
+                cardOrder.join(',') !== DEFAULT_ADMIN_CARD_ORDER.join(',');
 
-              {/* 3b. Combo Packages */}
-              <button
-                type="button"
-                onClick={() => openScreen('combos')}
-                className="bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-violet-50 text-violet-700 flex items-center justify-center shrink-0">
-                  <Package className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('কম্বো প্যাকেজ', 'Combo Packages')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('ফ্যামিলি, ব্যাচেলর, ডিসকাউন্ট ও রেডি টু কুক কম্বো', 'Family, Bachelor, Discount & Ready to Cook')}
-                  </p>
-                </div>
-              </button>
-
-              {/* 4. Daily Advertisement & Offer Notification */}
-              <button
-                type="button"
-                onClick={() => openScreen('promo')}
-                className="relative bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-                  <Megaphone className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                      {tr('বিজ্ঞাপন ও অফার', 'Ads & Offers')}
-                    </h2>
-                    <span
-                      className={`text-xs font-bold px-2.5 py-0.5 rounded-lg ${
-                        promo.isActive
-                          ? 'bg-[#E8F5E9] text-[#075E54]'
-                          : 'bg-slate-100 text-[#54656F]'
-                      }`}
-                    >
-                      {promo.isActive ? tr('চালু', 'Active') : tr('বন্ধ', 'Off')}
-                    </span>
-                  </div>
-                  <p className="text-sm text-[#54656F] mt-1 line-clamp-1">
-                    {promo.title || tr('হোম পেজে দৈনিক বিজ্ঞাপন দিন ও নোটিফিকেশন পাঠান', 'Publish daily banners & send offer alerts')}
-                  </p>
-                </div>
-              </button>
-
-              {/* 4b. Customer Intro (Video / Banner / Poster) */}
-              <button
-                type="button"
-                onClick={() => openScreen('intro')}
-                className="relative bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
-                  <Clapperboard className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                      {tr('ইন্ট্রো ভিডিও / পোস্টার', 'Intro Video / Poster')}
-                    </h2>
-                    <span
-                      className={`text-xs font-bold px-2.5 py-0.5 rounded-lg ${
-                        settings.customerIntro?.mode === 'off'
-                          ? 'bg-slate-100 text-[#54656F]'
-                          : 'bg-indigo-50 text-indigo-700'
-                      }`}
-                    >
-                      {settings.customerIntro?.mode === 'video'
-                        ? tr('ভিডিও', 'Video')
-                        : settings.customerIntro?.mode === 'image'
-                        ? tr('পোস্টার', 'Poster')
-                        : settings.customerIntro?.mode === 'off'
-                        ? tr('বন্ধ', 'Off')
-                        : tr('কার্টুন', 'Cartoon')}
-                    </span>
-                  </div>
-                  <p className="text-sm text-[#54656F] mt-1 line-clamp-1">
-                    {tr('অ্যাপ খোলার শুরুতে ভিডিও, ব্যানার বা পোস্টার (স্কিপ বাটনসহ)', 'Startup video, banner or poster with skip countdown')}
-                  </p>
-                </div>
-              </button>
-
-              {/* 5. Reviews & Complaints */}
-              <button
-                type="button"
-                onClick={() => {
-                  setFeedbackSearchSeed('');
-                  openScreen('feedback');
-                }}
-                className="relative bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
-                  <MessageSquareText className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('রিভিউ ও অভিযোগ', 'Reviews & Complaints')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('কে রিভিউ বা অভিযোগ দিয়েছে দেখুন ও উত্তর দিন', 'View customer identity, feedback & reply')}
-                  </p>
-                </div>
-                {todayStats.openFeedbackCount > 0 && (
-                  <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-rose-600 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
-                    {num(todayStats.openFeedbackCount)}
-                  </span>
-                )}
-              </button>
-
-              {/* 6. Rider Cash Handovers */}
-              <button
-                type="button"
-                onClick={() => openScreen('cash')}
-                className="relative bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                  <Wallet className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('রাইডার ক্যাশ হিসাব', 'Rider Cash Handovers')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {todayStats.pendingCashCount > 0
-                      ? tr(
-                          `${num(todayStats.pendingCashCount)}টি জমা (${taka(todayStats.pendingCashAmount)}) এক্সেপ্ট করার অপেক্ষায়`,
-                          `${num(todayStats.pendingCashCount)} handover (${taka(todayStats.pendingCashAmount)}) waiting to accept`
-                        )
-                      : tr('রাইডারের দেওয়া ক্যাশ দেখুন ও এক্সেপ্ট করুন', 'Review & accept cash handed over by riders')}
-                  </p>
-                </div>
-                {todayStats.pendingCashCount > 0 && (
-                  <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-amber-500 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
-                    {num(todayStats.pendingCashCount)}
-                  </span>
-                )}
-              </button>
-
-              {/* 7. Reports & Accounts */}
-              <button
-                type="button"
-                onClick={() => openScreen('reports')}
-                className="bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-[#E8F5E9] text-[#075E54] flex items-center justify-center shrink-0">
-                  <BarChart3 className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('হিসাব ও রিপোর্ট', 'Reports & Accounts')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('আজকের, গতকালের ও সপ্তাহের বিক্রি এবং সেরা পণ্যের রিপোর্ট', 'Daily, weekly sales & best-selling items report')}
-                  </p>
-                </div>
-              </button>
-
-              {/* 7b. Standalone Accounts & Audit Module */}
-              <button
-                type="button"
-                onClick={() => openScreen('accounts_audit')}
-                className="bg-emerald-50/70 hover:bg-emerald-50 rounded-3xl border border-emerald-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-[#075E54] text-white flex items-center justify-center shrink-0">
-                  <Calculator className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('হিসাব ও অডিট', 'Accounts & Audit')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('ক্রয় লট, পচন খরচ, প্রকৃত নিট লাভ, রিসিট অডিট ও CSV', 'Purchase lots, spoilage, net profit, receipt audit & CSV')}
-                  </p>
-                </div>
-              </button>
-
-              {/* 8. Area / Zone Discounts */}
-              <button
-                type="button"
-                onClick={() => openScreen('areas')}
-                className="bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
-                  <MapPin className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('এলাকা ও গ্রুপ ডিসকাউন্ট', 'Areas & Zone Discounts')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('এলাকাভিত্তিক কাস্টমার গ্রুপ ও টার্গেটেড ছাড় নিয়ন্ত্রণ', 'Manage zones & targeted area discounts')}
-                  </p>
-                </div>
-              </button>
-
-              {/* 9. Terms & Policies */}
-              <button
-                type="button"
-                onClick={() => openScreen('policies')}
-                className="bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
-                  <FileText className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                    {tr('শর্তাবলী ও নীতিমালা', 'Terms & Policies')}
-                  </h2>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr('টার্মস, প্রাইভেসি, রিফান্ড ও ডেলিভারি পলিসি আপডেট', 'Edit terms, privacy, refund & delivery policies')}
-                  </p>
-                </div>
-              </button>
-
-              {/* 10. Refer & Earn */}
-              <button
-                type="button"
-                onClick={() => openScreen('referrals')}
-                className="relative bg-white hover:bg-[#F6F8F7] rounded-3xl border border-slate-200 p-6 sm:p-7 text-left transition-all active:scale-[0.99] flex items-center gap-5"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-[#075E54] flex items-center justify-center shrink-0">
-                  <Gift className="w-8 h-8" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xl sm:text-2xl font-bold text-[#111B21]">
-                      {tr('রেফার ও আয়', 'Refer & Earn')}
-                    </h2>
-                    <span
-                      className={`text-xs font-bold px-2.5 py-0.5 rounded-lg ${
-                        referralSettings.isEnabled && referralSettings.isVisibleToCustomers
-                          ? 'bg-[#E8F5E9] text-[#075E54]'
-                          : 'bg-slate-100 text-[#54656F]'
-                      }`}
-                    >
-                      {referralSettings.isEnabled
-                        ? referralSettings.isVisibleToCustomers
-                          ? tr('চালু', 'Active')
-                          : tr('ইনভিজিবল', 'Hidden')
-                        : tr('বন্ধ', 'Off')}
-                    </span>
-                  </div>
-                  <p className="text-sm text-[#54656F] mt-1">
-                    {tr(
-                      'পয়েন্ট সেটিংস, ন্যূনতম অর্ডার, লগ ও ভিজিবিলিটি নিয়ন্ত্রণ',
-                      'Rewards, min order, referral logs & visibility'
-                    )}
-                  </p>
-                </div>
-                {todayStats.pendingReferralsCount > 0 && (
-                  <span className="min-w-[36px] h-[36px] px-2.5 rounded-full bg-amber-500 text-white text-base font-bold flex items-center justify-center tabular-nums shadow-sm">
-                    {num(todayStats.pendingReferralsCount)}
-                  </span>
-                )}
-              </button>
-            </div>
+              return (
+                <AdminSortableCardsGrid
+                  cards={orderedCards}
+                  hasCustomOrder={hasCustomOrder}
+                  onOrderChange={(nextOrder) =>
+                    persistCardOrder(
+                      nextOrder,
+                      tr('অপশনের ক্রম সেভ হয়েছে!', 'Dashboard order saved!')
+                    )
+                  }
+                  onResetOrder={() =>
+                    persistCardOrder(
+                      DEFAULT_ADMIN_CARD_ORDER,
+                      tr('ডিফল্ট অর্ডারে ফিরে গেছে।', 'Reset to default order.')
+                    )
+                  }
+                />
+              );
+            })()}
           </div>
         )}
 
@@ -1520,6 +1762,51 @@ export const AdminApp: React.FC = () => {
             settings={settings}
             onSettingsChange={setSettings}
             onBack={() => goBackFromScreen('policies')}
+            onToast={showToast}
+          />
+        )}
+
+        {screen === 'coupons' && (
+          <AdminCouponsView
+            settings={settings}
+            onSettingsChange={setSettings}
+            onBack={() => goBackFromScreen('coupons')}
+            onToast={showToast}
+          />
+        )}
+
+        {screen === 'profit' && (
+          <AdminProfitReportView
+            orders={orders}
+            products={products}
+            settings={settings}
+            onGoToProducts={() => openScreen('products')}
+            onBack={() => goBackFromScreen('profit')}
+          />
+        )}
+
+        {screen === 'purchase_list' && (
+          <AdminPurchaseListView
+            orders={orders}
+            products={products}
+            settings={settings}
+            onBack={() => goBackFromScreen('purchase_list')}
+            onToast={showToast}
+          />
+        )}
+
+        {screen === 'quick_orders' && (
+          <AdminQuickOrdersView
+            orders={orders}
+            onOpenOrders={() => openOrdersWithFilter('quick_list')}
+            onBack={() => goBackFromScreen('quick_orders')}
+            onToast={showToast}
+          />
+        )}
+
+        {screen === 'auto_baskets' && (
+          <AdminAutoBasketsView
+            onBack={() => goBackFromScreen('auto_baskets')}
             onToast={showToast}
           />
         )}

@@ -18,6 +18,7 @@ import {
   BellRing,
   Plus,
   Percent,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   DEFAULT_DELIVERY_MODES,
@@ -62,7 +63,7 @@ import {
   calculateDeliveryModeCharge,
 } from '../../utils/pricing';
 
-type SettingsSectionKey = 'shop' | 'discount' | 'alarm' | 'delivery' | 'points' | 'riders' | 'staff' | 'apps';
+type SettingsSectionKey = 'shop' | 'features' | 'discount' | 'alarm' | 'delivery' | 'points' | 'riders' | 'staff' | 'apps';
 
 interface AdminSettingsReportsViewProps {
   mode: 'reports' | 'settings';
@@ -124,6 +125,48 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
     settings.shopClosedNotice || DEFAULT_SHOP_CLOSED_NOTICE
   );
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingFeatureKey, setSavingFeatureKey] = useState<string | null>(null);
+
+  const handleToggleCustomerFeature = async (
+    key: 'quickListEnabled' | 'autoBasketEnabled' | 'favoritesEnabled',
+    labelBn: string,
+    labelEn: string
+  ) => {
+    const current = settings[key] !== false;
+    const nextVal = !current;
+    const nextSettings: ShopSettings = {
+      ...settings,
+      [key]: nextVal,
+    };
+    setSavingFeatureKey(key);
+    try {
+      const { error } = await supabase.from('settings').upsert(
+        buildStoreConfigPayload({
+          discountEnabled: nextSettings.discountEnabled,
+          discountStartAt: nextSettings.discountStartAt ?? null,
+          discountEndAt: nextSettings.discountEndAt ?? null,
+          discountReminderVersion: nextSettings.discountReminderVersion ?? 0,
+          shopClosedNotice: nextSettings.shopClosedNotice || DEFAULT_SHOP_CLOSED_NOTICE,
+          productDiscounts: nextSettings.productDiscounts || {},
+          quickListEnabled: nextSettings.quickListEnabled,
+          autoBasketEnabled: nextSettings.autoBasketEnabled,
+          favoritesEnabled: nextSettings.favoritesEnabled,
+        })
+      );
+      if (error) throw error;
+      onSettingsChange?.(nextSettings);
+      onToast(
+        nextVal
+          ? tr(`${labelBn} কাস্টমার অ্যাপে চালু করা হয়েছে।`, `${labelEn} is now visible to customers.`)
+          : tr(`${labelBn} কাস্টমার অ্যাপ থেকে লুকানো হয়েছে।`, `${labelEn} is now hidden from customers.`),
+        'success'
+      );
+    } catch (err) {
+      onToast((err as Error)?.message || tr('আপডেট করা যায়নি।', 'Could not update setting.'), 'error');
+    } finally {
+      setSavingFeatureKey(null);
+    }
+  };
 
   useEffect(() => {
     if (settings.deliveryModes && settings.deliveryModes.length > 0) {
@@ -235,6 +278,9 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
           discountReminderVersion: settings.discountReminderVersion ?? 0,
           shopClosedNotice: cleanNotice,
           productDiscounts: settings.productDiscounts || {},
+          quickListEnabled: settings.quickListEnabled,
+          autoBasketEnabled: settings.autoBasketEnabled,
+          favoritesEnabled: settings.favoritesEnabled,
         })
       );
       if (storeCfgErr) throw storeCfgErr;
@@ -931,7 +977,111 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
               )}
             </div>
 
-            {/* 1a. Separate Discount & Schedule Timer Option */}
+            {/* 1a. Customer App Feature Visibility Toggles */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleSection('features')}
+                aria-expanded={openSection === 'features'}
+                className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#F6F8F7] transition-colors"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-violet-50 text-violet-700 flex items-center justify-center shrink-0">
+                    <SlidersHorizontal className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#111B21] text-base">
+                      {tr('কাস্টমার অ্যাপের অপশন চালু/বন্ধ', 'Customer Feature Visibility')}
+                    </p>
+                    <p className="text-xs text-[#54656F] truncate">
+                      {tr(
+                        `কুইক লিস্ট: ${settings.quickListEnabled !== false ? 'চালু' : 'বন্ধ'} · অটো বাজার: ${settings.autoBasketEnabled !== false ? 'চালু' : 'বন্ধ'} · প্রিয়: ${settings.favoritesEnabled !== false ? 'চালু' : 'বন্ধ'}`,
+                        `Quick List: ${settings.quickListEnabled !== false ? 'ON' : 'OFF'} · Auto-Basket: ${settings.autoBasketEnabled !== false ? 'ON' : 'OFF'} · Favorites: ${settings.favoritesEnabled !== false ? 'ON' : 'OFF'}`
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#54656F] shrink-0 transition-transform duration-200 ${
+                    openSection === 'features' ? 'rotate-180 text-violet-700' : ''
+                  }`}
+                />
+              </button>
+
+              {openSection === 'features' && (
+                <div className="px-5 pb-5 pt-3 bg-[#FAFBFB] border-t border-slate-100 space-y-3">
+                  <p className="text-xs text-[#54656F] leading-relaxed">
+                    {tr(
+                      'এখান থেকে যেকোনো অপশন বন্ধ করলে সেটি কাস্টমার অ্যাপ থেকে সাথে সাথে লুকিয়ে যাবে, চালু করলে আবার দেখাবে।',
+                      'Toggle any feature below to instantly show or hide it in the Customer App.'
+                    )}
+                  </p>
+                  {(
+                    [
+                      {
+                        key: 'quickListEnabled' as const,
+                        labelBn: 'কুইক লিস্ট অর্ডার',
+                        labelEn: 'Quick List Order',
+                        descBn: 'লিস্ট লিখে, ভয়েস রেকর্ড বা ছবি তুলে অর্ডার',
+                        descEn: 'Order by text, voice note, or photo list',
+                      },
+                      {
+                        key: 'autoBasketEnabled' as const,
+                        labelBn: 'অটো বাজার',
+                        labelEn: 'Auto-Basket',
+                        descBn: 'সাপ্তাহিক ও মাসিক নিয়মিত বাজারের তালিকা',
+                        descEn: 'Weekly & monthly recurring grocery baskets',
+                      },
+                      {
+                        key: 'favoritesEnabled' as const,
+                        labelBn: 'প্রিয় পণ্য (ফেভারিট)',
+                        labelEn: 'Favorite Products',
+                        descBn: 'কাস্টমারের পছন্দ করা প্রিয় পণ্যের আলাদা তালিকা ও হার্ট বাটন',
+                        descEn: 'Favorites section and heart toggle on product cards',
+                      },
+                    ]
+                  ).map((feat) => {
+                    const isOn = settings[feat.key] !== false;
+                    const busy = savingFeatureKey === feat.key;
+                    return (
+                      <div
+                        key={feat.key}
+                        className="p-3.5 rounded-2xl bg-white border border-slate-200 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-sm text-[#111B21]">
+                            {tr(feat.labelBn, feat.labelEn)}
+                          </p>
+                          <p className="text-xs text-[#54656F] leading-snug mt-0.5">
+                            {tr(feat.descBn, feat.descEn)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleToggleCustomerFeature(feat.key, feat.labelBn, feat.labelEn)
+                          }
+                          className={`min-h-[38px] min-w-[74px] px-3.5 rounded-xl text-xs font-bold transition-colors shrink-0 disabled:opacity-60 ${
+                            isOn
+                              ? 'bg-[#075E54] text-white hover:bg-[#064e46]'
+                              : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                          }`}
+                        >
+                          {busy
+                            ? '...'
+                            : isOn
+                            ? tr('চালু আছে', 'Visible')
+                            : tr('বন্ধ আছে', 'Hidden')}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 1b. Separate Discount & Schedule Timer Option */}
             <div>
               <button
                 type="button"
