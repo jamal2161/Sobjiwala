@@ -47,6 +47,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { AppShareQRHub } from '../AppShareQRHub';
+import { ProfileAlarmToggleCard } from '../ProfileAlarmToggleCard';
 import { AdminAlarmSettingsCard } from './AdminAlarmSettingsCard';
 import { getAlarmToneMeta } from '../../lib/alarmAudio';
 import {
@@ -815,6 +816,15 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
               </p>
             </div>
           </div>
+
+          {/* Persistent Alarm Sound ON/OFF Toggle inside Admin Profile */}
+          <ProfileAlarmToggleCard
+            role="admin"
+            globallyEnabled={Boolean((alarmSettings ?? DEFAULT_ALARM_SETTINGS).shopAlarmEnabled)}
+            toneId={(alarmSettings ?? DEFAULT_ALARM_SETTINGS).shopAlarmToneId}
+            volume={(alarmSettings ?? DEFAULT_ALARM_SETTINGS).shopAlarmVolume}
+            onToast={onToast}
+          />
 
           {/* Collapsible Icon Accordion Settings Menu */}
           <div className="bg-white rounded-3xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-sm">

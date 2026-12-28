@@ -45,13 +45,16 @@ import {
   parseDateValue,
 } from '../../utils/bengali';
 import {
+  getAlarmPref,
+  installSilentAlarmAutoUnlock,
   playAlarmTonePreview,
+  setAlarmPref,
   startAlarmSound,
   stopAlarmSound,
+  subscribeAlarmPref,
   unlockAlarmAudio,
 } from '../../lib/alarmAudio';
 import { useAlarmSettings } from '../../hooks/useAlarmSettings';
-import { AlarmAudioBanner } from '../AlarmAudioBanner';
 import { ActiveOrderAlarmOverlay } from '../ActiveOrderAlarmOverlay';
 import {
   formatDisplayEmail,
@@ -138,6 +141,17 @@ export const AdminApp: React.FC = () => {
   const productsRef = useRef<Product[]>(products);
   productsRef.current = products;
 
+  const [adminAlarmOn, setAdminAlarmOn] = useState<boolean>(() => getAlarmPref('admin'));
+  const adminAlarmOnRef = useRef(adminAlarmOn);
+  adminAlarmOnRef.current = adminAlarmOn;
+
+  useEffect(() => subscribeAlarmPref('admin', setAdminAlarmOn), []);
+
+  useEffect(() => {
+    if (!adminAlarmOn) return;
+    return installSilentAlarmAutoUnlock(adminAlarmOnRef);
+  }, [adminAlarmOn]);
+
   const [alarmQueue, setAlarmQueue] = useState<Order[]>([]);
   const [confirmingAlarmOrder, setConfirmingAlarmOrder] = useState(false);
 
@@ -149,7 +163,7 @@ export const AdminApp: React.FC = () => {
       return added.length > 0 ? [...added, ...prev] : prev;
     });
     const cfg = alarmSettingsRef.current;
-    if (cfg.shopAlarmEnabled) {
+    if (cfg.shopAlarmEnabled && adminAlarmOnRef.current) {
       void startAlarmSound({
         toneId: cfg.shopAlarmToneId,
         volume: cfg.shopAlarmVolume,
@@ -160,7 +174,7 @@ export const AdminApp: React.FC = () => {
 
   const triggerShopSoftChime = () => {
     const cfg = alarmSettingsRef.current;
-    if (!cfg.shopAlarmEnabled) return;
+    if (!cfg.shopAlarmEnabled || !adminAlarmOnRef.current) return;
     void playAlarmTonePreview(cfg.shopAlarmToneId, cfg.shopAlarmVolume);
   };
 
@@ -768,6 +782,8 @@ export const AdminApp: React.FC = () => {
   };
 
   const handleEnableNotifications = async () => {
+    setAlarmPref('admin', true);
+    setAdminAlarmOn(true);
     await unlockAlarmAudio();
     const cfg = alarmSettingsRef.current;
     void playAlarmTonePreview(cfg.shopAlarmToneId, cfg.shopAlarmVolume);
@@ -975,14 +991,6 @@ export const AdminApp: React.FC = () => {
         </aside>
 
         <main className={`flex-1 min-w-0 mx-auto px-4 sm:px-6 py-5 ${screen === 'accounts_audit' ? 'max-w-[1400px]' : 'max-w-6xl'}`}>
-        <AlarmAudioBanner
-          enabled={alarmSettings.shopAlarmEnabled}
-          toneId={alarmSettings.shopAlarmToneId}
-          volume={alarmSettings.shopAlarmVolume}
-          roleLabelBn="নতুন অর্ডার"
-          roleLabelEn="a new order"
-          className="mb-4"
-        />
         {screen === 'home' && (
           <div className="space-y-6 animate-fade-in">
             {/* Greeting + Shop Open/Closed Switch */}

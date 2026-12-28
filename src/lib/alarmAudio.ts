@@ -147,6 +147,106 @@ export function subscribeAlarmAudioUnlock(cb: (unlocked: boolean) => void): () =
   };
 }
 
+// ----------------------------------------------------------------------------
+// Persistent Per-Role Alarm Preference (Admin & Rider Profile Toggle)
+// Saved in localStorage so once turned ON it stays ON forever,
+// and once turned OFF it stays OFF forever.
+// ----------------------------------------------------------------------------
+
+export type AlarmPrefRole = 'admin' | 'rider';
+
+const ALARM_PREF_EVENT = 'sobjiwala-alarm-pref-changed';
+
+function getAlarmPrefKey(role: AlarmPrefRole): string {
+  return `sobjiwala_${role}_alarm_pref_v1`;
+}
+
+export function getAlarmPref(role: AlarmPrefRole): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(getAlarmPrefKey(role));
+    return raw !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function setAlarmPref(role: AlarmPrefRole, enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getAlarmPrefKey(role), enabled ? 'on' : 'off');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+  if (!enabled) {
+    stopAlarmSound();
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent(ALARM_PREF_EVENT, { detail: { role, enabled } })
+    );
+  } catch {
+    // Ignore legacy event errors
+  }
+}
+
+export function subscribeAlarmPref(
+  role: AlarmPrefRole,
+  cb: (enabled: boolean) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handleCustom = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ role?: string; enabled?: boolean }>).detail;
+    if (detail?.role === role && typeof detail.enabled === 'boolean') {
+      cb(detail.enabled);
+    }
+  };
+  const handleStorage = (ev: StorageEvent) => {
+    if (ev.key === getAlarmPrefKey(role)) {
+      cb(ev.newValue !== 'off');
+    }
+  };
+  window.addEventListener(ALARM_PREF_EVENT, handleCustom);
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    window.removeEventListener(ALARM_PREF_EVENT, handleCustom);
+    window.removeEventListener('storage', handleStorage);
+  };
+}
+
+/**
+ * Quietly unlocks Web Audio on the user's first tap of the session when
+ * their persistent profile alarm setting is ON — zero nagging banners.
+ */
+export function installSilentAlarmAutoUnlock(isEnabledRef: { current: boolean }): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let unlockedThisPass = isAlarmAudioUnlocked();
+  const handleGesture = () => {
+    if (!isEnabledRef.current) return;
+    if (isAlarmAudioUnlocked()) {
+      unlockedThisPass = true;
+      cleanup();
+      return;
+    }
+    if (unlockedThisPass) return;
+    void unlockAlarmAudio().then((ok) => {
+      if (ok) {
+        unlockedThisPass = true;
+        cleanup();
+      }
+    });
+  };
+  const cleanup = () => {
+    window.removeEventListener('pointerdown', handleGesture, true);
+    window.removeEventListener('keydown', handleGesture, true);
+  };
+  if (!unlockedThisPass) {
+    window.addEventListener('pointerdown', handleGesture, { capture: true, passive: true });
+    window.addEventListener('keydown', handleGesture, { capture: true, passive: true });
+  }
+  return cleanup;
+}
+
 /**
  * Unlocks Web Audio API on mobile Safari / Android Chrome after a user gesture.
  * Plays an imperceptible pulse to satisfy strict autoplay gates.

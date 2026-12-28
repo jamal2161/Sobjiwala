@@ -35,11 +35,14 @@ import {
   isSameDay,
 } from '../../utils/bengali';
 import {
+  getAlarmPref,
+  installSilentAlarmAutoUnlock,
+  setAlarmPref,
   startAlarmSound,
   stopAlarmSound,
+  subscribeAlarmPref,
 } from '../../lib/alarmAudio';
 import { useAlarmSettings } from '../../hooks/useAlarmSettings';
-import { AlarmAudioBanner } from '../AlarmAudioBanner';
 import { ActiveOrderAlarmOverlay } from '../ActiveOrderAlarmOverlay';
 import {
   isPermissionDeniedError,
@@ -141,10 +144,19 @@ export const RiderApp: React.FC = () => {
   );
   const unreadByOrder = useOrderChatUnread(activeChatOrderIds, uid);
 
-  // Rider can ONLY temporarily mute alerts locally (cannot change or upload tones)
-  const [riderTempMuted, setRiderTempMuted] = useState(false);
-  const riderTempMutedRef = useRef(riderTempMuted);
-  riderTempMutedRef.current = riderTempMuted;
+  // Persistent Rider alarm ON/OFF preference (lives in Profile, stays ON/OFF across reloads)
+  const [riderAlarmOn, setRiderAlarmOn] = useState<boolean>(() => getAlarmPref('rider'));
+  const riderAlarmOnRef = useRef(riderAlarmOn);
+  riderAlarmOnRef.current = riderAlarmOn;
+  const riderTempMuted = !riderAlarmOn;
+
+  useEffect(() => subscribeAlarmPref('rider', setRiderAlarmOn), []);
+
+  useEffect(() => {
+    if (!riderAlarmOn) return;
+    return installSilentAlarmAutoUnlock(riderAlarmOnRef);
+  }, [riderAlarmOn]);
+
   const [riderAlarmQueue, setRiderAlarmQueue] = useState<Order[]>([]);
 
   const enqueueRiderAssignmentAlarm = (incomingOrders: Order[]) => {
@@ -155,7 +167,7 @@ export const RiderApp: React.FC = () => {
       return added.length > 0 ? [...added, ...prev] : prev;
     });
     const cfg = alarmSettingsRef.current;
-    if (cfg.riderAlarmEnabled && !riderTempMutedRef.current) {
+    if (cfg.riderAlarmEnabled && riderAlarmOnRef.current) {
       void startAlarmSound({
         toneId: cfg.riderAlarmToneId,
         volume: cfg.riderAlarmVolume,
@@ -788,13 +800,14 @@ export const RiderApp: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              const next = !riderTempMuted;
-              setRiderTempMuted(next);
-              if (next) stopAlarmSound();
+              const nextEnabled = !riderAlarmOn;
+              setAlarmPref('rider', nextEnabled);
+              setRiderAlarmOn(nextEnabled);
+              if (!nextEnabled) stopAlarmSound();
               showToast(
-                next
-                  ? tr('রাইডার অ্যালার্ম সাময়িক মিউট করা হয়েছে।', 'Rider alarm temporarily muted.')
-                  : tr('রাইডার অ্যালার্ম আবার চালু হয়েছে।', 'Rider alarm unmuted.'),
+                nextEnabled
+                  ? tr('রাইডার অ্যালার্ম চালু করা হয়েছে।', 'Rider alarm turned ON.')
+                  : tr('রাইডার অ্যালার্ম বন্ধ করা হয়েছে।', 'Rider alarm turned OFF.'),
                 'info'
               );
             }}
@@ -865,16 +878,10 @@ export const RiderApp: React.FC = () => {
       </header>
 
       <main className="flex-1 w-full max-w-3xl mx-auto px-4 py-5 space-y-5 pb-16">
-        <AlarmAudioBanner
-          enabled={alarmSettings.riderAlarmEnabled && !riderTempMuted}
-          toneId={alarmSettings.riderAlarmToneId}
-          volume={alarmSettings.riderAlarmVolume}
-          roleLabelBn="নতুন ডেলিভারি রিকোয়েস্ট"
-          roleLabelEn="a new delivery request"
-        />
         {view === 'profile' ? (
           <RiderProfileView
             settings={settings}
+            alarmSettings={alarmSettings}
             onBack={backToHomeView}
             onCallShop={handleCallShop}
             onRequestLogout={() => setShowLogoutConfirm(true)}

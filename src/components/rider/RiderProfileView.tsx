@@ -17,11 +17,17 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { ProfileAvatarPicker } from '../ProfileAvatarPicker';
+import { ProfileAlarmToggleCard } from '../ProfileAlarmToggleCard';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { PoliciesModal } from '../customer/PoliciesModal';
+import {
+  DEFAULT_ALARM_SETTINGS,
+  type AppAlarmSettings,
+} from '../../hooks/useAlarmSettings';
 
 interface RiderProfileViewProps {
   settings: ShopSettings;
+  alarmSettings?: AppAlarmSettings;
   onBack: () => void;
   onCallShop: () => void;
   onRequestLogout: () => void;
@@ -141,6 +147,7 @@ const RiderGuidelinesModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
 
 export const RiderProfileView: React.FC<RiderProfileViewProps> = ({
   settings,
+  alarmSettings,
   onBack,
   onCallShop,
   onRequestLogout,
@@ -221,6 +228,15 @@ export const RiderProfileView: React.FC<RiderProfileViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Persistent Alarm Sound ON/OFF Toggle inside Rider Profile */}
+      <ProfileAlarmToggleCard
+        role="rider"
+        globallyEnabled={Boolean((alarmSettings ?? DEFAULT_ALARM_SETTINGS).riderAlarmEnabled)}
+        toneId={(alarmSettings ?? DEFAULT_ALARM_SETTINGS).riderAlarmToneId}
+        volume={(alarmSettings ?? DEFAULT_ALARM_SETTINGS).riderAlarmVolume}
+        onToast={onToast}
+      />
 
       {/* Rider Install App Card (auto-hides when installed) */}
       <PWAInstallButton portal="rider" variant="card" onToast={onToast} />
