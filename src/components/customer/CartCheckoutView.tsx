@@ -47,6 +47,7 @@ import { calculateLoyaltyBreakdown, estimateProductPoints } from '../../utils/lo
 import {
   MAX_SAVED_ADDRESSES,
   calculateCartComboSummary,
+  calculateDeliveryModeCharge,
   findDuplicateAddress,
   getProductDiscount,
   matchAreaByAddress,
@@ -186,11 +187,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   const selectedMode =
     activeModes.find((m) => m.id === selectedModeId) || activeModes[0];
-  const getModeCharge = (mode: DeliveryMode) => {
-    if (mode.freeAboveMinOrder && subtotal >= settings.freeDeliveryMinOrder) return 0;
-    return Math.max(0, Number(mode.charge) || 0);
-  };
-  const deliveryCharge = selectedMode ? getModeCharge(selectedMode) : 0;
+  const getModePricing = (mode: DeliveryMode) =>
+    calculateDeliveryModeCharge(mode, subtotal, settings.freeDeliveryMinOrder);
+  const selectedDeliveryPricing = selectedMode ? getModePricing(selectedMode) : null;
+  const deliveryCharge = selectedDeliveryPricing ? selectedDeliveryPricing.finalCharge : 0;
   const effectiveDeliveryType: DeliveryType = deliveryCharge === 0 ? 'free' : 'paid';
   const billBeforeDiscount = subtotal + deliveryCharge;
   const loyalty = useMemo(
@@ -975,7 +975,8 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
             <div className="space-y-2.5">
               {activeModes.map((modeItem) => {
                 const active = selectedMode?.id === modeItem.id;
-                const modeFee = getModeCharge(modeItem);
+                const pricing = getModePricing(modeItem);
+                const modeFee = pricing.finalCharge;
                 return (
                   <div key={modeItem.id} className="space-y-2">
                     <button
@@ -991,21 +992,65 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                         <span className="font-bold text-sm text-[#111B21] leading-snug">
                           {tr(modeItem.labelBn, modeItem.labelEn)}
                         </span>
-                        <span
-                          className={`text-sm font-extrabold tabular-nums shrink-0 ${
-                            modeFee === 0 ? 'text-[#075E54]' : 'text-[#111B21]'
-                          }`}
-                        >
-                          {modeFee === 0 ? tr('ফ্রি', 'Free') : taka(modeFee)}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                          {pricing.hasThresholdDiscount && (
+                            <>
+                              <span className="text-xs text-slate-400 line-through">
+                                {taka(pricing.baseCharge)}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                                −{taka(pricing.appliedDiscount)}
+                              </span>
+                            </>
+                          )}
+                          {pricing.isFreeByMinOrder && pricing.baseCharge > 0 && (
+                            <span className="text-xs text-slate-400 line-through">
+                              {taka(pricing.baseCharge)}
+                            </span>
+                          )}
+                          <span
+                            className={`text-sm font-extrabold ${
+                              modeFee === 0 ? 'text-[#075E54]' : 'text-[#111B21]'
+                            }`}
+                          >
+                            {modeFee === 0 ? tr('ফ্রি', 'Free') : taka(modeFee)}
+                          </span>
+                        </div>
                       </div>
                       {(modeItem.descriptionBn || modeItem.descriptionEn) && (
                         <p className="text-xs text-[#54656F] mt-0.5 leading-snug">
                           {tr(modeItem.descriptionBn || '', modeItem.descriptionEn || '')}
                         </p>
                       )}
+                      {pricing.hasThresholdDiscount && (
+                        <p className="text-[11px] font-semibold text-emerald-700 mt-1 tabular-nums">
+                          {tr(
+                            `${taka(pricing.discountMinOrder)}+ বাজারের জন্য ডেলিভারি চার্জ −${taka(pricing.appliedDiscount)} ছাড়`,
+                            `−${taka(pricing.appliedDiscount)} delivery discount applied (${taka(pricing.discountMinOrder)}+ order)`
+                          )}
+                        </p>
+                      )}
+                      {!pricing.hasThresholdDiscount &&
+                        !pricing.isFreeByMinOrder &&
+                        pricing.discountAmount > 0 &&
+                        pricing.baseCharge > 0 && (
+                          <p className="text-[11px] font-semibold text-[#075E54] mt-1 tabular-nums">
+                            {tr(
+                              `${taka(pricing.discountMinOrder)}+ বাজার করলে −${taka(Math.min(pricing.baseCharge, pricing.discountAmount))} ছাড় (হবে ${
+                                Math.max(0, pricing.baseCharge - pricing.discountAmount) === 0
+                                  ? 'ফ্রি'
+                                  : taka(Math.max(0, pricing.baseCharge - pricing.discountAmount))
+                              })`,
+                              `Order ${taka(pricing.discountMinOrder)}+ for −${taka(Math.min(pricing.baseCharge, pricing.discountAmount))} off (${
+                                Math.max(0, pricing.baseCharge - pricing.discountAmount) === 0
+                                  ? 'Free'
+                                  : taka(Math.max(0, pricing.baseCharge - pricing.discountAmount))
+                              })`
+                            )}
+                          </p>
+                        )}
                       {modeItem.freeAboveMinOrder && subtotal < settings.freeDeliveryMinOrder && (
-                        <p className="text-[11px] font-semibold text-amber-800 mt-1">
+                        <p className="text-[11px] font-semibold text-amber-800 mt-1 tabular-nums">
                           {tr(
                             `${taka(settings.freeDeliveryMinOrder)}+ অর্ডারে ফ্রি ডেলিভারি`,
                             `Free on orders ${taka(settings.freeDeliveryMinOrder)}+`
@@ -1177,12 +1222,37 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   <span className="font-semibold text-[#111B21] tabular-nums">{taka(subtotal)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-[#54656F]">
-                <span>{tr('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
-                <span className="font-semibold text-[#111B21] tabular-nums">
-                  {deliveryCharge === 0 ? tr('ফ্রি', 'Free') : taka(deliveryCharge)}
-                </span>
-              </div>
+              {selectedDeliveryPricing?.hasThresholdDiscount ? (
+                <>
+                  <div className="flex justify-between text-[#54656F]">
+                    <span>{tr('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
+                    <span className="font-semibold text-[#111B21] tabular-nums">
+                      {taka(selectedDeliveryPricing.baseCharge)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-emerald-700 font-semibold text-sm">
+                    <span>
+                      {tr(
+                        `ডেলিভারি ছাড় (${taka(selectedDeliveryPricing.discountMinOrder)}+ বাজার)`,
+                        `Delivery Discount (${taka(selectedDeliveryPricing.discountMinOrder)}+ order)`
+                      )}
+                    </span>
+                    <span className="tabular-nums">−{taka(selectedDeliveryPricing.appliedDiscount)}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="flex justify-between text-[#54656F]">
+                  <span>{tr('ডেলিভারি চার্জ', 'Delivery Charge')}</span>
+                  <span className="font-semibold text-[#111B21] tabular-nums">
+                    {selectedDeliveryPricing?.isFreeByMinOrder && selectedDeliveryPricing.baseCharge > 0 && (
+                      <span className="text-slate-400 line-through mr-1.5 text-sm font-normal">
+                        {taka(selectedDeliveryPricing.baseCharge)}
+                      </span>
+                    )}
+                    {deliveryCharge === 0 ? tr('ফ্রি', 'Free') : taka(deliveryCharge)}
+                  </span>
+                </div>
+              )}
               {loyalty.pointsDiscount > 0 && (
                 <div className="flex justify-between text-emerald-700 font-semibold">
                   <span>

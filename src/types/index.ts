@@ -410,6 +410,8 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'updatedAt' | 'lastPriceUpdate
       descriptionBn: 'জরুরি দ্রুত ডেলিভারি',
       descriptionEn: 'Express urgent delivery',
       charge: 50,
+      discountMinOrder: 200,
+      discountAmount: 20,
       freeAboveMinOrder: false,
       isCustom: false,
       isActive: true,
@@ -421,6 +423,8 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'updatedAt' | 'lastPriceUpdate
       descriptionBn: 'স্ট্যান্ডার্ড দ্রুত ডেলিভারি',
       descriptionEn: 'Standard fast delivery',
       charge: 30,
+      discountMinOrder: 200,
+      discountAmount: 20,
       freeAboveMinOrder: false,
       isCustom: false,
       isActive: true,
@@ -432,6 +436,8 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'updatedAt' | 'lastPriceUpdate
       descriptionBn: 'সুবিধামতো সময়ে পৌঁছে দেওয়া হবে',
       descriptionEn: 'Delivered at our next convenient slot',
       charge: 20,
+      discountMinOrder: 200,
+      discountAmount: 20,
       freeAboveMinOrder: true,
       isCustom: false,
       isActive: true,
@@ -443,6 +449,8 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'updatedAt' | 'lastPriceUpdate
       descriptionBn: 'নিজের সুবিধামতো সময় বা ঘণ্টা লিখে দিন',
       descriptionEn: 'Write your preferred time or hours',
       charge: 40,
+      discountMinOrder: 200,
+      discountAmount: 20,
       freeAboveMinOrder: false,
       isCustom: true,
       isActive: true,
@@ -512,6 +520,8 @@ export interface DeliveryMode {
   descriptionBn: string;
   descriptionEn: string;
   charge: number;
+  discountMinOrder?: number;
+  discountAmount?: number;
   freeAboveMinOrder: boolean;
   isCustom: boolean;
   isActive: boolean;

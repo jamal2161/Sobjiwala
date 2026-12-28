@@ -1149,6 +1149,14 @@ export function mapDeliveryModesRow(row?: Record<string, unknown> | null): Deliv
       descriptionBn: String(m.descriptionBn ?? ''),
       descriptionEn: String(m.descriptionEn ?? ''),
       charge: Math.max(0, Number(m.charge ?? 0)),
+      discountMinOrder:
+        m.discountMinOrder !== undefined && Number.isFinite(Number(m.discountMinOrder))
+          ? Math.max(0, Number(m.discountMinOrder))
+          : 200,
+      discountAmount:
+        m.discountAmount !== undefined && Number.isFinite(Number(m.discountAmount))
+          ? Math.max(0, Number(m.discountAmount))
+          : 20,
       freeAboveMinOrder: Boolean(m.freeAboveMinOrder),
       isCustom: Boolean(m.isCustom),
       isActive: typeof m.isActive === 'boolean' ? m.isActive : true,

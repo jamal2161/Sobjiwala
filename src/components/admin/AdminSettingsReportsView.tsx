@@ -56,6 +56,11 @@ import {
   DEFAULT_ALARM_SETTINGS,
   type AppAlarmSettings,
 } from '../../hooks/useAlarmSettings';
+import {
+  DEFAULT_DELIVERY_DISCOUNT_AMOUNT,
+  DEFAULT_DELIVERY_DISCOUNT_MIN_ORDER,
+  calculateDeliveryModeCharge,
+} from '../../utils/pricing';
 
 type SettingsSectionKey = 'shop' | 'discount' | 'alarm' | 'delivery' | 'points' | 'riders' | 'staff' | 'apps';
 
@@ -273,6 +278,14 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
         labelBn: m.labelBn.trim() || 'ডেলিভারি',
         labelEn: m.labelEn.trim() || m.labelBn.trim() || 'Delivery',
         charge: Math.max(0, Number(m.charge) || 0),
+        discountMinOrder:
+          m.discountMinOrder !== undefined && Number.isFinite(Number(m.discountMinOrder))
+            ? Math.max(0, Number(m.discountMinOrder))
+            : DEFAULT_DELIVERY_DISCOUNT_MIN_ORDER,
+        discountAmount:
+          m.discountAmount !== undefined && Number.isFinite(Number(m.discountAmount))
+            ? Math.max(0, Number(m.discountAmount))
+            : DEFAULT_DELIVERY_DISCOUNT_AMOUNT,
       }));
     if (!cleaned.some((m) => m.isActive)) {
       onToast(
@@ -313,6 +326,8 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
         descriptionBn: '',
         descriptionEn: '',
         charge: 30,
+        discountMinOrder: DEFAULT_DELIVERY_DISCOUNT_MIN_ORDER,
+        discountAmount: DEFAULT_DELIVERY_DISCOUNT_AMOUNT,
         freeAboveMinOrder: false,
         isCustom: false,
         isActive: true,
@@ -1128,97 +1143,178 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
                     </div>
 
                     <div className="space-y-2.5">
-                      {deliveryModes.map((modeItem, idx) => (
-                        <div
-                          key={modeItem.id}
-                          className={`p-3.5 rounded-2xl border space-y-2.5 ${
-                            modeItem.isActive
-                              ? 'bg-white border-slate-200'
-                              : 'bg-slate-100/80 border-slate-200 opacity-75'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              value={modeItem.labelBn}
-                              onChange={(e) =>
-                                setDeliveryModes((prev) =>
-                                  prev.map((m, i) =>
-                                    i === idx ? { ...m, labelBn: e.target.value } : m
+                      {deliveryModes.map((modeItem, idx) => {
+                        const modeMin =
+                          modeItem.discountMinOrder !== undefined &&
+                          Number.isFinite(Number(modeItem.discountMinOrder))
+                            ? Math.max(0, Number(modeItem.discountMinOrder))
+                            : DEFAULT_DELIVERY_DISCOUNT_MIN_ORDER;
+                        const modeDisc =
+                          modeItem.discountAmount !== undefined &&
+                          Number.isFinite(Number(modeItem.discountAmount))
+                            ? Math.max(0, Number(modeItem.discountAmount))
+                            : DEFAULT_DELIVERY_DISCOUNT_AMOUNT;
+                        const previewDiscounted = calculateDeliveryModeCharge(
+                          { ...modeItem, discountMinOrder: modeMin, discountAmount: modeDisc },
+                          Math.max(modeMin, 0),
+                          Number.MAX_SAFE_INTEGER
+                        );
+
+                        return (
+                          <div
+                            key={modeItem.id}
+                            className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                              modeItem.isActive
+                                ? 'bg-white border-slate-200'
+                                : 'bg-slate-100/80 border-slate-200 opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={modeItem.labelBn}
+                                onChange={(e) =>
+                                  setDeliveryModes((prev) =>
+                                    prev.map((m, i) =>
+                                      i === idx ? { ...m, labelBn: e.target.value } : m
+                                    )
                                   )
-                                )
-                              }
-                              placeholder={tr('মোডের নাম (বাংলা)', 'Label (BN)')}
-                              className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-bold"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDeliveryModes((prev) =>
-                                  prev.map((m, i) =>
-                                    i === idx ? { ...m, isActive: !m.isActive } : m
-                                  )
-                                )
-                              }
-                              className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-bold shrink-0 ${
-                                modeItem.isActive
-                                  ? 'bg-[#075E54] text-white'
-                                  : 'bg-slate-300 text-slate-700'
-                              }`}
-                            >
-                              {modeItem.isActive ? tr('চালু', 'ON') : tr('বন্ধ', 'OFF')}
-                            </button>
-                            {!modeItem.isCustom && (
+                                }
+                                placeholder={tr('মোডের নাম (বাংলা)', 'Label (BN)')}
+                                className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-bold"
+                              />
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setDeliveryModes((prev) => prev.filter((_, i) => i !== idx))
+                                  setDeliveryModes((prev) =>
+                                    prev.map((m, i) =>
+                                      i === idx ? { ...m, isActive: !m.isActive } : m
+                                    )
+                                  )
                                 }
-                                aria-label={tr('মুছুন', 'Delete')}
-                                className="p-2 rounded-xl text-red-600 hover:bg-red-50 shrink-0"
+                                className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-bold shrink-0 ${
+                                  modeItem.isActive
+                                    ? 'bg-[#075E54] text-white'
+                                    : 'bg-slate-300 text-slate-700'
+                                }`}
                               >
-                                <Trash2 className="w-4 h-4" />
+                                {modeItem.isActive ? tr('চালু', 'ON') : tr('বন্ধ', 'OFF')}
                               </button>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <div className="space-y-0.5">
-                              <label className="text-[11px] font-semibold text-[#54656F]">
-                                {tr('চার্জ (টাকা)', 'Charge (৳)')}
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                value={modeItem.charge}
-                                onChange={(e) =>
-                                  setDeliveryModes((prev) =>
-                                    prev.map((m, i) =>
-                                      i === idx ? { ...m, charge: Number(e.target.value) } : m
-                                    )
-                                  )
-                                }
-                                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
-                              />
+                              {!modeItem.isCustom && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDeliveryModes((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  aria-label={tr('মুছুন', 'Delete')}
+                                  className="p-2 rounded-xl text-red-600 hover:bg-red-50 shrink-0"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
-                            <label className="flex items-center gap-2 pt-4 text-[11px] font-semibold text-[#111B21] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(modeItem.freeAboveMinOrder)}
-                                onChange={(e) =>
-                                  setDeliveryModes((prev) =>
-                                    prev.map((m, i) =>
-                                      i === idx ? { ...m, freeAboveMinOrder: e.target.checked } : m
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-0.5">
+                                <label className="text-[11px] font-semibold text-[#54656F]">
+                                  {tr('চার্জ (টাকা)', 'Charge (৳)')}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={modeItem.charge}
+                                  onChange={(e) =>
+                                    setDeliveryModes((prev) =>
+                                      prev.map((m, i) =>
+                                        i === idx ? { ...m, charge: Number(e.target.value) } : m
+                                      )
                                     )
+                                  }
+                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+                                />
+                              </div>
+                              <label className="flex items-center gap-2 pt-4 text-[11px] font-semibold text-[#111B21] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(modeItem.freeAboveMinOrder)}
+                                  onChange={(e) =>
+                                    setDeliveryModes((prev) =>
+                                      prev.map((m, i) =>
+                                        i === idx ? { ...m, freeAboveMinOrder: e.target.checked } : m
+                                      )
+                                    )
+                                  }
+                                  className="w-4 h-4 accent-[#075E54]"
+                                />
+                                {tr('ন্যূনতম অর্ডারে ফ্রি', 'Free above min')}
+                              </label>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                              <div className="space-y-0.5">
+                                <label className="text-[11px] font-semibold text-[#54656F]">
+                                  {tr('ছাড়ের ন্যূনতম বাজার (৳)', 'Discount Min Order (৳)')}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={modeMin}
+                                  onChange={(e) =>
+                                    setDeliveryModes((prev) =>
+                                      prev.map((m, i) =>
+                                        i === idx
+                                          ? { ...m, discountMinOrder: Math.max(0, Number(e.target.value) || 0) }
+                                          : m
+                                      )
+                                    )
+                                  }
+                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+                                />
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[11px] font-semibold text-[#54656F]">
+                                  {tr('ডেলিভারি ছাড় (৳)', 'Fee Discount (৳)')}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={modeDisc}
+                                  onChange={(e) =>
+                                    setDeliveryModes((prev) =>
+                                      prev.map((m, i) =>
+                                        i === idx
+                                          ? { ...m, discountAmount: Math.max(0, Number(e.target.value) || 0) }
+                                          : m
+                                      )
+                                    )
+                                  }
+                                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+                                />
+                              </div>
+                            </div>
+
+                            <p className="text-[11px] text-[#075E54] bg-[#E8F5E9] border border-[#075E54]/15 rounded-xl px-2.5 py-1.5 leading-snug tabular-nums">
+                              {modeDisc > 0 && Number(modeItem.charge) > 0
+                                ? tr(
+                                    `${taka(modeMin)}+ বাজার করলে −${taka(previewDiscounted.appliedDiscount)} ছাড় → চার্জ হবে ${
+                                      previewDiscounted.finalCharge === 0
+                                        ? 'ফ্রি'
+                                        : taka(previewDiscounted.finalCharge)
+                                    } (নিচে হলে ${taka(previewDiscounted.baseCharge)})`,
+                                    `Orders ${taka(modeMin)}+: −${taka(previewDiscounted.appliedDiscount)} off → ${
+                                      previewDiscounted.finalCharge === 0
+                                        ? 'Free'
+                                        : taka(previewDiscounted.finalCharge)
+                                    } (below: ${taka(previewDiscounted.baseCharge)})`
                                   )
-                                }
-                                className="w-4 h-4 accent-[#075E54]"
-                              />
-                              {tr('ন্যূনতম অর্ডারে ফ্রি', 'Free above min')}
-                            </label>
+                                : tr(
+                                    `ডেলিভারি চার্জ ছাড় বন্ধ — সব অর্ডারে ${taka(Math.max(0, Number(modeItem.charge) || 0))}`,
+                                    `Discount off — ${taka(Math.max(0, Number(modeItem.charge) || 0))} on all orders`
+                                  )}
+                            </p>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     <button

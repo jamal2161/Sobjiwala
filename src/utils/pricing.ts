@@ -2,6 +2,7 @@ import type {
   AreaZone,
   AreasConfig,
   ComboPackage,
+  DeliveryMode,
   Product,
   ProductDiscountConfig,
   SavedAddress,
@@ -464,6 +465,70 @@ export function calculateCartComboSummary(
     matchedCombos,
     hasAnyDiscount,
     showStrikethrough,
+  };
+}
+
+export const DEFAULT_DELIVERY_DISCOUNT_MIN_ORDER = 200;
+export const DEFAULT_DELIVERY_DISCOUNT_AMOUNT = 20;
+
+export interface DeliveryModeChargeBreakdown {
+  baseCharge: number;
+  discountMinOrder: number;
+  discountAmount: number;
+  appliedDiscount: number;
+  finalCharge: number;
+  isFreeByMinOrder: boolean;
+  hasThresholdDiscount: boolean;
+}
+
+export function calculateDeliveryModeCharge(
+  mode: DeliveryMode,
+  subtotal: number,
+  freeDeliveryMinOrder: number
+): DeliveryModeChargeBreakdown {
+  const baseCharge = Math.max(0, Number(mode.charge) || 0);
+  const minOrder =
+    mode.discountMinOrder !== undefined && Number.isFinite(Number(mode.discountMinOrder))
+      ? Math.max(0, Number(mode.discountMinOrder))
+      : DEFAULT_DELIVERY_DISCOUNT_MIN_ORDER;
+  const rawDiscount =
+    mode.discountAmount !== undefined && Number.isFinite(Number(mode.discountAmount))
+      ? Math.max(0, Number(mode.discountAmount))
+      : DEFAULT_DELIVERY_DISCOUNT_AMOUNT;
+
+  if (mode.freeAboveMinOrder && subtotal >= freeDeliveryMinOrder) {
+    return {
+      baseCharge,
+      discountMinOrder: minOrder,
+      discountAmount: rawDiscount,
+      appliedDiscount: baseCharge,
+      finalCharge: 0,
+      isFreeByMinOrder: true,
+      hasThresholdDiscount: false,
+    };
+  }
+
+  if (rawDiscount > 0 && subtotal >= minOrder && baseCharge > 0) {
+    const appliedDiscount = Math.min(baseCharge, rawDiscount);
+    return {
+      baseCharge,
+      discountMinOrder: minOrder,
+      discountAmount: rawDiscount,
+      appliedDiscount,
+      finalCharge: Math.max(0, baseCharge - appliedDiscount),
+      isFreeByMinOrder: false,
+      hasThresholdDiscount: true,
+    };
+  }
+
+  return {
+    baseCharge,
+    discountMinOrder: minOrder,
+    discountAmount: rawDiscount,
+    appliedDiscount: 0,
+    finalCharge: baseCharge,
+    isFreeByMinOrder: false,
+    hasThresholdDiscount: false,
   };
 }
 
