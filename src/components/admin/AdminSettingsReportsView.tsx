@@ -17,6 +17,7 @@ import {
   Clock,
   BellRing,
   Plus,
+  Percent,
 } from 'lucide-react';
 import {
   DEFAULT_DELIVERY_MODES,
@@ -48,6 +49,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { AppShareQRHub } from '../AppShareQRHub';
 import { ProfileAlarmToggleCard } from '../ProfileAlarmToggleCard';
+import { AdminDiscountControlCard } from './AdminDiscountControlCard';
 import { AdminAlarmSettingsCard } from './AdminAlarmSettingsCard';
 import { getAlarmToneMeta } from '../../lib/alarmAudio';
 import {
@@ -55,7 +57,7 @@ import {
   type AppAlarmSettings,
 } from '../../hooks/useAlarmSettings';
 
-type SettingsSectionKey = 'shop' | 'alarm' | 'delivery' | 'points' | 'riders' | 'staff' | 'apps';
+type SettingsSectionKey = 'shop' | 'discount' | 'alarm' | 'delivery' | 'points' | 'riders' | 'staff' | 'apps';
 
 interface AdminSettingsReportsViewProps {
   mode: 'reports' | 'settings';
@@ -107,17 +109,6 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
   const [loyaltyMoneyValue, setLoyaltyMoneyValue] = useState(settings.loyaltyMoneyValue ?? 10);
   const [loyaltyEarnSpendUnit, setLoyaltyEarnSpendUnit] = useState(settings.loyaltyEarnSpendUnit ?? 100);
   const [loyaltyEarnPoints, setLoyaltyEarnPoints] = useState(settings.loyaltyEarnPoints ?? 5);
-  const [discountEnabled, setDiscountEnabled] = useState(settings.discountEnabled ?? true);
-  const toLocalInput = (iso?: string | null) => {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  };
-  const [discountStartInput, setDiscountStartInput] = useState(() => toLocalInput(settings.discountStartAt));
-  const [discountEndInput, setDiscountEndInput] = useState(() => toLocalInput(settings.discountEndAt));
-  const [sendingReminder, setSendingReminder] = useState(false);
   const [deliveryModes, setDeliveryModes] = useState<DeliveryMode[]>(() =>
     settings.deliveryModes && settings.deliveryModes.length > 0
       ? settings.deliveryModes.map((m) => ({ ...m }))
@@ -128,11 +119,6 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
     settings.shopClosedNotice || DEFAULT_SHOP_CLOSED_NOTICE
   );
   const [savingSettings, setSavingSettings] = useState(false);
-
-  useEffect(() => {
-    setDiscountStartInput(toLocalInput(settings.discountStartAt));
-    setDiscountEndInput(toLocalInput(settings.discountEndAt));
-  }, [settings.discountStartAt, settings.discountEndAt]);
 
   useEffect(() => {
     if (settings.deliveryModes && settings.deliveryModes.length > 0) {
@@ -236,13 +222,11 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
       }
 
       const cleanNotice = shopClosedNotice.trim() || DEFAULT_SHOP_CLOSED_NOTICE;
-      const startIso = discountStartInput ? new Date(discountStartInput).toISOString() : null;
-      const endIso = discountEndInput ? new Date(discountEndInput).toISOString() : null;
       const { error: storeCfgErr } = await supabase.from('settings').upsert(
         buildStoreConfigPayload({
-          discountEnabled,
-          discountStartAt: startIso,
-          discountEndAt: endIso,
+          discountEnabled: settings.discountEnabled,
+          discountStartAt: settings.discountStartAt ?? null,
+          discountEndAt: settings.discountEndAt ?? null,
           discountReminderVersion: settings.discountReminderVersion ?? 0,
           shopClosedNotice: cleanNotice,
           productDiscounts: settings.productDiscounts || {},
@@ -266,13 +250,10 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
         loyaltyMoneyValue: cleanMoneyValue,
         loyaltyEarnSpendUnit: cleanEarnSpendUnit,
         loyaltyEarnPoints: cleanEarnPoints,
-        discountEnabled,
-        discountStartAt: startIso,
-        discountEndAt: endIso,
         shopClosedNotice: cleanNotice,
       });
 
-      onToast(tr('দোকানের, ডিসকাউন্ট ও লয়্যালটি সেটিংস সেভ হয়েছে!', 'Shop, discount & loyalty settings saved!'), 'success');
+      onToast(tr('দোকানের ও লয়্যালটি সেটিংস সেভ হয়েছে!', 'Shop & loyalty settings saved!'), 'success');
     } catch (error) {
       onToast(
         (error as Error)?.message ||
@@ -281,46 +262,6 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
       );
     } finally {
       setSavingSettings(false);
-    }
-  };
-
-  const handleSendDiscountReminder = async () => {
-    setSendingReminder(true);
-    try {
-      const nextVersion = Math.max(1, (settings.discountReminderVersion ?? 0) + 1);
-      const startIso = discountStartInput ? new Date(discountStartInput).toISOString() : settings.discountStartAt ?? null;
-      const endIso = discountEndInput ? new Date(discountEndInput).toISOString() : settings.discountEndAt ?? null;
-      const cleanNotice = shopClosedNotice.trim() || DEFAULT_SHOP_CLOSED_NOTICE;
-      const { error } = await supabase.from('settings').upsert(
-        buildStoreConfigPayload({
-          discountEnabled,
-          discountStartAt: startIso,
-          discountEndAt: endIso,
-          discountReminderVersion: nextVersion,
-          shopClosedNotice: cleanNotice,
-          productDiscounts: settings.productDiscounts || {},
-        })
-      );
-      if (error) throw error;
-      onSettingsChange?.({
-        ...settings,
-        discountEnabled,
-        discountStartAt: startIso,
-        discountEndAt: endIso,
-        discountReminderVersion: nextVersion,
-        shopClosedNotice: cleanNotice,
-      });
-      onToast(
-        tr('সব কাস্টমারদের ডিসকাউন্ট রিমাইন্ডার পাঠানো হয়েছে!', 'Discount reminder sent to customers!'),
-        'success'
-      );
-    } catch (error) {
-      onToast(
-        (error as Error)?.message || tr('রিমাইন্ডার পাঠানো যায়নি।', 'Could not send reminder.'),
-        'error'
-      );
-    } finally {
-      setSendingReminder(false);
     }
   };
 
@@ -878,107 +819,6 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
                     </button>
                   </div>
 
-                  {/* Global Discount Toggle */}
-                  <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200/80 flex items-center justify-between gap-4">
-                    <div>
-                      <p className="font-bold text-[#111B21] text-sm">
-                        {tr('গ্লোবাল ডিসকাউন্ট সিস্টেম', 'Global Discount System')}
-                      </p>
-                      <p className="text-xs text-[#54656F]">
-                        {discountEnabled
-                          ? tr('চালু — কাস্টমার অ্যাপে সব ডিসকাউন্ট দেখাবে', 'ON — discounts visible to customers')
-                          : tr('বন্ধ — কাস্টমার অ্যাপে সব ডিসকাউন্ট লুকানো থাকবে', 'OFF — discounts hidden from customers')}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setDiscountEnabled((v) => !v)}
-                      className={`min-h-[40px] px-4 rounded-xl font-bold text-sm whitespace-nowrap transition-colors ${
-                        discountEnabled ? 'bg-rose-600 text-white' : 'bg-slate-600 text-white'
-                      }`}
-                    >
-                      {discountEnabled ? tr('চালু', 'ON') : tr('বন্ধ', 'OFF')}
-                    </button>
-                  </div>
-
-                  {/* Discount Schedule Timer & Auto-Notification Reminder */}
-                  <div className="p-4 rounded-2xl bg-white border border-rose-200/80 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-rose-600 shrink-0" />
-                      <div>
-                        <p className="font-bold text-[#111B21] text-sm">
-                          {tr('ডিসকাউন্ট শিডিউল টাইমার', 'Discount Schedule Timer')}
-                        </p>
-                        <p className="text-[11px] text-[#54656F]">
-                          {tr(
-                            'শুরু ও শেষের সময় সেট করলে কাস্টমার অ্যাপের সব পেজে কাউন্টডাউন টাইমার দেখাবে।',
-                            'Set start and end times to show a live countdown on every Customer App page.'
-                          )}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-semibold text-[#111B21]">
-                            {tr('শুরুর সময় (Start)', 'Start Time')}
-                          </label>
-                          {discountStartInput && (
-                            <button
-                              type="button"
-                              onClick={() => setDiscountStartInput('')}
-                              className="text-[11px] font-bold text-red-600 hover:underline"
-                            >
-                              {tr('মুছুন', 'Clear')}
-                            </button>
-                          )}
-                        </div>
-                        <input
-                          type="datetime-local"
-                          value={discountStartInput}
-                          onChange={(e) => setDiscountStartInput(e.target.value)}
-                          className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 bg-[#F6F8F7] text-xs font-semibold"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-semibold text-[#111B21]">
-                            {tr('শেষের সময় (End)', 'End Time')}
-                          </label>
-                          {discountEndInput && (
-                            <button
-                              type="button"
-                              onClick={() => setDiscountEndInput('')}
-                              className="text-[11px] font-bold text-red-600 hover:underline"
-                            >
-                              {tr('মুছুন', 'Clear')}
-                            </button>
-                          )}
-                        </div>
-                        <input
-                          type="datetime-local"
-                          value={discountEndInput}
-                          onChange={(e) => setDiscountEndInput(e.target.value)}
-                          className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 bg-[#F6F8F7] text-xs font-semibold"
-                        />
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={sendingReminder}
-                      onClick={() => void handleSendDiscountReminder()}
-                      className="w-full min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
-                    >
-                      <BellRing className="w-4 h-4" />
-                      {sendingReminder
-                        ? tr('পাঠানো হচ্ছে...', 'Sending...')
-                        : tr('রিমাইন্ডার পাঠান (চলমান অফার)', 'Send Discount Reminder')}
-                    </button>
-                  </div>
-
                   {/* Custom Closed-Shop Warning / Pre-order Notice */}
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-[#111B21]">
@@ -1072,6 +912,49 @@ export const AdminSettingsReportsView: React.FC<AdminSettingsReportsViewProps> =
                     <Save className="w-4 h-4" />
                     {savingSettings ? tr('সেভ হচ্ছে...', 'Saving...') : tr('সেভ করুন', 'Save Changes')}
                   </button>
+                </div>
+              )}
+            </div>
+
+            {/* 1a. Separate Discount & Schedule Timer Option */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleSection('discount')}
+                aria-expanded={openSection === 'discount'}
+                className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#F6F8F7] transition-colors"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <Percent className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#111B21] text-base">
+                      {tr('ডিসকাউন্ট ও শিডিউল টাইমার', 'Discount & Schedule Timer')}
+                    </p>
+                    <p className="text-xs text-[#54656F] truncate">
+                      {settings.discountEnabled ? tr('চালু', 'ON') : tr('বন্ধ', 'OFF')} ·{' '}
+                      {settings.discountStartAt || settings.discountEndAt
+                        ? tr('টাইমার সেট করা আছে', 'Timer scheduled')
+                        : tr('টাইমার সেট করা নেই', 'No timer set')}
+                    </p>
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#54656F] shrink-0 transition-transform duration-200 ${
+                    openSection === 'discount' ? 'rotate-180 text-rose-600' : ''
+                  }`}
+                />
+              </button>
+
+              {openSection === 'discount' && (
+                <div className="px-5 pb-5 pt-2 bg-[#FAFBFB] border-t border-slate-100">
+                  <AdminDiscountControlCard
+                    settings={settings}
+                    onSettingsChange={(next) => onSettingsChange?.(next)}
+                    onToast={onToast}
+                    embedded
+                  />
                 </div>
               )}
             </div>

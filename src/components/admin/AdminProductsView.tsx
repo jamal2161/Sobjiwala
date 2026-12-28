@@ -35,6 +35,7 @@ import { buildStoreConfigPayload, supabase } from '../../lib/supabase';
 import { getProductDiscount } from '../../utils/pricing';
 import { VegVisual } from '../VegVisual';
 import { ScrollableTabBar } from '../ScrollableTabBar';
+import { AdminDiscountControlCard } from './AdminDiscountControlCard';
 import { useLanguage } from '../../context/LanguageContext';
 
 interface AdminProductsViewProps {
@@ -78,7 +79,6 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
-  const [togglingGlobalDiscount, setTogglingGlobalDiscount] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [seedingExtra, setSeedingExtra] = useState(false);
   const [seedingRtc, setSeedingRtc] = useState(false);
@@ -129,42 +129,6 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
       discountValue: existingDisc?.value ?? 10,
     });
     setFormOpen(true);
-  };
-
-  const handleToggleGlobalDiscount = async () => {
-    setTogglingGlobalDiscount(true);
-    try {
-      const nextEnabled = !settings.discountEnabled;
-      const nextSettings: ShopSettings = {
-        ...settings,
-        discountEnabled: nextEnabled,
-      };
-      const { error } = await supabase.from('settings').upsert(
-        buildStoreConfigPayload({
-          discountEnabled: nextSettings.discountEnabled,
-          discountStartAt: nextSettings.discountStartAt ?? null,
-          discountEndAt: nextSettings.discountEndAt ?? null,
-          discountReminderVersion: nextSettings.discountReminderVersion ?? 0,
-          shopClosedNotice: nextSettings.shopClosedNotice,
-          productDiscounts: nextSettings.productDiscounts,
-        })
-      );
-      if (error) throw error;
-      onSettingsChange(nextSettings);
-      onToast(
-        nextEnabled
-          ? tr('গ্লোবাল ডিসকাউন্ট চালু হয়েছে — কাস্টমাররা ছাড় দেখতে পাবেন!', 'Global discount ON — customers can see discounts!')
-          : tr('গ্লোবাল ডিসকাউন্ট বন্ধ করা হয়েছে — সব ছাড় লুকানো আছে।', 'Global discount OFF — all discounts are hidden.'),
-        'info'
-      );
-    } catch (err) {
-      onToast(
-        (err as Error)?.message || tr('ডিসকাউন্ট সেটিংস আপডেট করা যায়নি।', 'Could not update discount setting.'),
-        'error'
-      );
-    } finally {
-      setTogglingGlobalDiscount(false);
-    }
   };
 
   const handlePhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -602,42 +566,12 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
         </button>
       </div>
 
-      {/* Global Master Discount Toggle */}
-      <div className={`rounded-2xl border p-3.5 sm:p-4 flex items-center justify-between gap-3 ${
-        settings.discountEnabled
-          ? 'bg-rose-50/70 border-rose-200'
-          : 'bg-slate-50 border-slate-200'
-      }`}>
-        <div className="flex items-center gap-3 min-w-0">
-          <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-            settings.discountEnabled ? 'bg-rose-600 text-white' : 'bg-slate-300 text-slate-600'
-          }`}>
-            <Percent className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm font-bold text-[#111B21]">
-              {tr('গ্লোবাল ডিসকাউন্ট সিস্টেম', 'Global Discount System')}
-            </p>
-            <p className="text-xs text-[#54656F] leading-snug">
-              {settings.discountEnabled
-                ? tr('চালু — কাস্টমাররা ডিসকাউন্টসহ পণ্য দেখতে পাবেন', 'ON — customers can see discounts')
-                : tr('বন্ধ — কাস্টমার অ্যাপে সব ডিসকাউন্ট লুকানো আছে', 'OFF — all discount badges are hidden')}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          disabled={togglingGlobalDiscount}
-          onClick={handleToggleGlobalDiscount}
-          className={`min-h-[40px] px-4 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 ${
-            settings.discountEnabled
-              ? 'bg-rose-600 hover:bg-rose-700 text-white'
-              : 'bg-slate-700 hover:bg-slate-800 text-white'
-          }`}
-        >
-          {settings.discountEnabled ? tr('চালু (ON)', 'ON') : tr('বন্ধ (OFF)', 'OFF')}
-        </button>
-      </div>
+      {/* Global Discount System & Schedule Timer */}
+      <AdminDiscountControlCard
+        settings={settings}
+        onSettingsChange={onSettingsChange}
+        onToast={onToast}
+      />
 
       {/* Top Inline Add/Edit Product Form — appears right at the top immediately on tap */}
       {formOpen && (
