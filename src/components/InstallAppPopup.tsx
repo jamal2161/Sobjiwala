@@ -14,6 +14,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useLanguage } from '../context/LanguageContext';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { getPortalUrl, isRunningInIframe, type AppPortal } from '../utils/appRoute';
+import { useCustomerAppIcon } from '../utils/customerIcon';
 import { getPendingReferralCode } from '../utils/referral';
 
 interface InstallAppPopupProps {
@@ -28,6 +29,7 @@ export const InstallAppPopup: React.FC<InstallAppPopupProps> = ({
   const { isInstallable, isInstalled, inWrongStandalone, isIOS, install } =
     usePWAInstall(portal);
   const { tr } = useLanguage();
+  const customCustomerIcon = useCustomerAppIcon(portal === 'customer');
   const [dismissed, setDismissed] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -86,7 +88,7 @@ export const InstallAppPopup: React.FC<InstallAppPopupProps> = ({
       ? '/admin-192x192.png'
       : portal === 'rider'
       ? '/rider-192x192.png'
-      : '/pwa-192x192.png';
+      : customCustomerIcon || '/pwa-192x192.png';
 
   const inIframe = isRunningInIframe();
 

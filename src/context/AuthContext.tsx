@@ -742,10 +742,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (error) throw new Error(mapSupabaseAuthError(error));
   };
 
-  const callBulkSmsOtpFunction = async (body: Record<string, unknown>) => {
+  const callAmarSmsOtpFunction = async (body: Record<string, unknown>) => {
     let res: Response;
     try {
-      res = await fetch(`${SUPABASE_URL}/functions/v1/bulksmsbd-otp`, {
+      res = await fetch(`${SUPABASE_URL}/functions/v1/amarsms-otp`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -755,7 +755,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     } catch {
       throw new Error(
-        'OTP সার্ভারে পৌঁছানো যায়নি। ইন্টারনেট সংযোগ ও Supabase Edge Function "bulksmsbd-otp" চেক করুন।'
+        'OTP সার্ভারে পৌঁছানো যায়নি। ইন্টারনেট সংযোগ ও Supabase Edge Function "amarsms-otp" চেক করুন।'
       );
     }
 
@@ -772,12 +772,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!res.ok || payload.error) {
       if (res.status === 404 && payload.code === 'NOT_FOUND') {
         throw new Error(
-          'Supabase-এ "bulksmsbd-otp" Edge Function এখনও Deploy করা হয়নি।'
+          'Supabase-এ "amarsms-otp" Edge Function এখনও Deploy করা হয়নি।'
         );
       }
       if (res.status === 401) {
         throw new Error(
-          'Supabase → Edge Functions → "bulksmsbd-otp" → Settings থেকে "Verify JWT" বন্ধ করুন।'
+          'Supabase → Edge Functions → "amarsms-otp" → Settings থেকে "Verify JWT" বন্ধ করুন।'
         );
       }
       throw new Error(
@@ -793,7 +793,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (digits.length < 10 || digits.length > 13) {
       throw new Error('সঠিক মোবাইল নম্বর দিন (যেমন ০১৭xxxxxxxx)।');
     }
-    const payload = await callBulkSmsOtpFunction({
+    const payload = await callAmarSmsOtpFunction({
       action: 'send_otp',
       phone: digits,
       purpose,
@@ -826,7 +826,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (password.length < 6) throw new Error('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
     if (cleanOtp.length !== 6) throw new Error('৬ ডিজিটের সঠিক OTP কোড লিখুন');
 
-    const payload = await callBulkSmsOtpFunction({
+    const payload = await callAmarSmsOtpFunction({
       action: 'verify_signup',
       name: cleanName,
       phone: digits,
@@ -878,7 +878,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে');
     }
 
-    await callBulkSmsOtpFunction({
+    await callAmarSmsOtpFunction({
       action: 'verify_reset',
       phone: digits,
       otp: cleanOtp,

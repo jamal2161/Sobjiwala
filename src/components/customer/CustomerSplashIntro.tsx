@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Clock, Volume2, VolumeX } from 'lucide-react';
 import { DEFAULT_CUSTOMER_INTRO, type CustomerIntroConfig } from '../../types';
+import { sanitizeCustomerIconUrl } from '../../utils/customerIcon';
 import { useLanguage } from '../../context/LanguageContext';
 
 interface CustomerSplashIntroProps {
@@ -142,6 +143,7 @@ export const CustomerSplashIntro: React.FC<CustomerSplashIntroProps> = ({
     (!isCustomMedia ? tr('টাটকা বাজার, সরাসরি আপনার দোরগোড়ায়', 'Fresh market, straight to your doorstep') : '');
 
   const showCartoonFallback = effectiveMode === 'cartoon' || mediaFailed;
+  const customAppIcon = sanitizeCustomerIconUrl(activeConfig.appIconUrl);
 
   const handleStageClick = () => {
     if (canSkip) {
@@ -207,9 +209,16 @@ export const CustomerSplashIntro: React.FC<CustomerSplashIntroProps> = ({
         </div>
       )}
 
-      {/* Top Controls Bar: Mute toggle (for video) + Clear Countdown/Skip Button */}
+      {/* Top Controls Bar: Optional custom app icon + Mute toggle (for video) + Clear Countdown/Skip Button */}
       <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between px-4 pt-4">
         <div className="flex items-center gap-2">
+          {!showCartoonFallback && customAppIcon && (
+            <img
+              src={customAppIcon}
+              alt={titleText || tr('অ্যাপ আইকন', 'App icon')}
+              className="w-10 h-10 rounded-xl object-cover bg-white/95 border border-white/40 shadow-md shrink-0"
+            />
+          )}
           {!showCartoonFallback && effectiveMode === 'video' && !youtubeId && (
             <button
               type="button"
@@ -376,7 +385,14 @@ export const CustomerSplashIntro: React.FC<CustomerSplashIntroProps> = ({
               </div>
             </div>
 
-            <div className="sobji-title-pop mt-1 text-center">
+            <div className="sobji-title-pop mt-1 text-center flex flex-col items-center">
+              {customAppIcon && (
+                <img
+                  src={customAppIcon}
+                  alt={titleText || tr('অ্যাপ আইকন', 'App icon')}
+                  className="w-16 h-16 rounded-2xl object-cover bg-white border-2 border-[#DCF8C6]/70 shadow-lg mb-2.5"
+                />
+              )}
               <h1 className="text-3xl font-extrabold tracking-tight text-[#DCF8C6] drop-shadow-sm sm:text-4xl">
                 {titleText}
               </h1>

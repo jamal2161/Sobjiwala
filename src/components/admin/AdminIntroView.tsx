@@ -19,6 +19,11 @@ import {
   type CustomerIntroMode,
 } from '../../types';
 import { compressImageToDataUrl } from '../../utils/bengali';
+import {
+  DEFAULT_CUSTOMER_ICON_URL,
+  compressIconToSquareDataUrl,
+  sanitizeCustomerIconUrl,
+} from '../../utils/customerIcon';
 import { buildCustomerIntroPayload, supabase } from '../../lib/supabase';
 import { useLanguage } from '../../context/LanguageContext';
 import { CustomerSplashIntro, extractYouTubeId } from '../customer/CustomerSplashIntro';
@@ -51,6 +56,8 @@ export const AdminIntroView: React.FC<AdminIntroViewProps> = ({
   const [skipAfterSeconds, setSkipAfterSeconds] = useState<number>(intro.skipAfterSeconds ?? 2);
   const [autoCloseSeconds, setAutoCloseSeconds] = useState<number>(intro.autoCloseSeconds ?? 6);
   const [muted, setMuted] = useState<boolean>(intro.muted !== false);
+  const [appIconUrl, setAppIconUrl] = useState<string>(sanitizeCustomerIconUrl(intro.appIconUrl));
+  const [uploadingIcon, setUploadingIcon] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
@@ -64,6 +71,7 @@ export const AdminIntroView: React.FC<AdminIntroViewProps> = ({
     setSkipAfterSeconds(intro.skipAfterSeconds ?? 2);
     setAutoCloseSeconds(intro.autoCloseSeconds ?? 6);
     setMuted(intro.muted !== false);
+    setAppIconUrl(sanitizeCustomerIconUrl(intro.appIconUrl));
   }, [intro]);
 
   const draftConfig: CustomerIntroConfig = {
@@ -75,6 +83,7 @@ export const AdminIntroView: React.FC<AdminIntroViewProps> = ({
     skipAfterSeconds,
     autoCloseSeconds: Math.max(autoCloseSeconds, skipAfterSeconds + 1, 3),
     muted,
+    appIconUrl: sanitizeCustomerIconUrl(appIconUrl),
     updatedAt: intro.updatedAt ?? null,
   };
 
@@ -111,6 +120,32 @@ export const AdminIntroView: React.FC<AdminIntroViewProps> = ({
     }
   };
 
+  const handlePickAppIcon = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingIcon(true);
+    try {
+      const squareDataUrl = await compressIconToSquareDataUrl(file, 256);
+      setAppIconUrl(squareDataUrl);
+      onToast(
+        tr(
+          'নতুন অ্যাপ আইকন প্রস্তুত হয়েছে! চালু করতে নিচে "সেভ ও চালু করুন" বাটনে ক্লিক করুন।',
+          'New app icon ready! Tap "Save & Publish Intro" to apply.'
+        ),
+        'success'
+      );
+    } catch (err) {
+      onToast(
+        (err as Error)?.message ||
+          tr('আইকন তৈরি করা যায়নি। ছোট PNG বা JPG ছবি দিন।', 'Could not process icon. Please use a smaller PNG or JPG.'),
+        'error'
+      );
+    } finally {
+      setUploadingIcon(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if ((mode === 'image' || mode === 'video') && !mediaUrl.trim()) {
@@ -118,6 +153,13 @@ export const AdminIntroView: React.FC<AdminIntroViewProps> = ({
         mode === 'image'
           ? tr('একটি পোস্টার/ব্যানার ছবি আপলোড করুন অথবা লিংক দিন।', 'Upload a poster/banner image or paste a URL.')
           : tr('একটি ভিডিও লিংক (MP4 / WebM / YouTube) দিন।', 'Paste a video URL (MP4 / WebM / YouTube).'),
+        'error'
+      );
+      return;
+    }
+    if (appIconUrl.trim() && !sanitizeCustomerIconUrl(appIconUrl)) {
+      onToast(
+        tr('সঠিক আইকন ছবির HTTPS লিংক দিন অথবা ফোন থেকে ছবি বাছুন।', 'Enter a valid HTTPS icon URL or upload an image.'),
         'error'
       );
       return;
@@ -242,6 +284,106 @@ export const AdminIntroView: React.FC<AdminIntroViewProps> = ({
       </div>
 
       <form onSubmit={handleSave} className="space-y-5">
+        {/* Customer App Icon & Launch Logo Section (works even when intro mode is off) */}
+        <section className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-[#111B21]">
+                {tr('কাস্টমার অ্যাপ আইকন ও চালু হওয়ার লোগো', 'Customer App Icon & Launch Logo')}
+              </h2>
+              <p className="text-xs text-[#54656F] mt-0.5 leading-snug">
+                {tr(
+                  'অ্যাপ চালু হওয়ার লোডিং স্ক্রিন, ইন্ট্রো স্ক্রিন, হেডার, লগইন পেজ ও ব্রাউজার ট্যাবে এই আইকনটি দেখাবে।',
+                  'Used on the startup splash, intro screen, header, login page, browser tab, and new installs.'
+                )}
+              </p>
+            </div>
+            {appIconUrl && (
+              <button
+                type="button"
+                onClick={() => setAppIconUrl('')}
+                className="min-h-[38px] px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {tr('ডিফল্ট আইকন ফিরান', 'Reset to Default')}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+            {/* Live Preview of app icon + header badge */}
+            <div className="flex items-center gap-3.5 shrink-0">
+              <div className="w-20 h-20 rounded-3xl border-2 border-[#075E54]/20 bg-[#075E54] overflow-hidden shadow-sm flex items-center justify-center p-1">
+                <img
+                  src={sanitizeCustomerIconUrl(appIconUrl) || DEFAULT_CUSTOMER_ICON_URL}
+                  alt={tr('অ্যাপ আইকন প্রিভিউ', 'App icon preview')}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = DEFAULT_CUSTOMER_ICON_URL;
+                  }}
+                  className="w-full h-full object-cover rounded-2xl bg-white"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="inline-flex items-center gap-2 rounded-xl bg-[#075E54] text-white px-3 py-1.5 shadow-sm">
+                  <img
+                    src={sanitizeCustomerIconUrl(appIconUrl) || DEFAULT_CUSTOMER_ICON_URL}
+                    alt=""
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = DEFAULT_CUSTOMER_ICON_URL;
+                    }}
+                    className="w-5 h-5 rounded-md object-cover bg-white shrink-0"
+                  />
+                  <span className="text-xs font-bold truncate max-w-[110px]">
+                    {shopName || tr('সবজিওয়ালা', 'Sobjiwala')}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#54656F]">
+                  {appIconUrl
+                    ? tr('কাস্টম আইকন সক্রিয়', 'Custom icon active')
+                    : tr('ডিফল্ট সবজিওয়ালা আইকন', 'Default Sobjiwala icon')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex-1 min-w-0 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="min-h-[44px] px-4 rounded-2xl bg-[#075E54] hover:bg-[#064e46] text-white text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer transition">
+                  <Camera className="w-4 h-4 shrink-0" />
+                  {uploadingIcon
+                    ? tr('প্রস্তুত হচ্ছে...', 'Processing...')
+                    : tr('ফোন থেকে আইকন বাছুন', 'Upload Icon')}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handlePickAppIcon}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-[#54656F]">
+                  {tr('অথবা সরাসরি আইকনের HTTPS লিংক দিন (বর্গাকার ছবি ভালো)', 'Or paste a square HTTPS icon URL')}
+                </label>
+                <input
+                  type="url"
+                  value={appIconUrl.startsWith('data:') ? '' : appIconUrl}
+                  onChange={(e) => setAppIconUrl(e.target.value)}
+                  placeholder="https://example.com/icon-512.png"
+                  className="w-full min-h-[42px] px-3.5 rounded-2xl border border-slate-300 text-xs sm:text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F6F8F7] border border-slate-200 px-3.5 py-2.5 text-[11px] text-[#54656F] leading-relaxed">
+            {tr(
+              'নোট: সেভ করার সাথে সাথেই কাস্টমার অ্যাপ চালু হওয়ার স্ক্রিন, ইন্ট্রো, হেডার, লগইন পেজ ও ব্রাউজার আইকন বদলে যাবে। তবে যেসব ফোনে অ্যাপটি আগেই হোম-স্ক্রিনে ইনস্টল করা আছে, সেখানে হোম-স্ক্রিনের শর্টকাট আইকন আপডেট করতে অ্যাপটি একবার আনইনস্টল করে পুনরায় ইনস্টল করতে হবে।',
+              'Note: Changes apply immediately to the launch screen, intro, header, login page, and browser tab. Already-installed phone home-screen icons refresh after reinstalling.'
+            )}
+          </div>
+        </section>
+
         {/* Mode Selector */}
         <section className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -576,7 +718,7 @@ export const AdminIntroView: React.FC<AdminIntroViewProps> = ({
         <div className="flex flex-wrap items-center gap-3 pb-6">
           <button
             type="submit"
-            disabled={saving || uploading}
+            disabled={saving || uploading || uploadingIcon}
             className="flex-1 min-w-[200px] min-h-[50px] rounded-2xl bg-[#075E54] hover:bg-[#064e46] text-white font-bold text-base shadow-sm disabled:opacity-60 transition"
           >
             {saving

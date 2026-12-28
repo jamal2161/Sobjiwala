@@ -98,6 +98,12 @@ import { CallOptionsModal, type CallTarget } from '../CallOptionsModal';
 import { OrderCallProvider } from '../../context/OrderCallContext';
 import { estimateProductPoints } from '../../utils/loyalty';
 import {
+  INTRO_CACHE_STORAGE_KEY,
+  applyCustomerDynamicIcons,
+  dispatchCustomerIconUpdated,
+  sanitizeCustomerIconUrl,
+} from '../../utils/customerIcon';
+import {
   calculateCartComboSummary,
   getComboPricing,
   getDiscountScheduleState,
@@ -112,7 +118,6 @@ type CustomerTab = 'shop' | 'cart' | 'orders' | 'refer' | 'profile';
 
 const CART_STORAGE_KEY = 'sobjiwala_cart_v1';
 const SEEN_PROMO_STORAGE_KEY = 'sobjiwala_seen_promo_version_v1';
-const INTRO_CACHE_STORAGE_KEY = 'sobjiwala_customer_intro_cache_v1';
 
 export const CustomerApp: React.FC = () => {
   const { firebaseUser, profile, authReady, schemaMissing, refreshProfile } = useAuth();
@@ -638,6 +643,9 @@ export const CustomerApp: React.FC = () => {
         try {
           if (merged.customerIntro) {
             localStorage.setItem(INTRO_CACHE_STORAGE_KEY, JSON.stringify(merged.customerIntro));
+            const nextIcon = sanitizeCustomerIconUrl(merged.customerIntro.appIconUrl);
+            applyCustomerDynamicIcons(nextIcon);
+            dispatchCustomerIconUpdated(nextIcon);
           }
         } catch {
           // Ignore quota/storage errors
@@ -1177,7 +1185,15 @@ export const CustomerApp: React.FC = () => {
           onClick={() => switchMainTab('shop')}
           className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 max-w-[36%] sm:max-w-none"
         >
-          <ShoppingBasket className="w-5 h-5 sm:w-6 sm:h-6 text-[#DCF8C6] shrink-0" />
+          {sanitizeCustomerIconUrl(settings.customerIntro?.appIconUrl) ? (
+            <img
+              src={sanitizeCustomerIconUrl(settings.customerIntro?.appIconUrl)}
+              alt=""
+              className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg object-cover bg-white border border-white/30 shrink-0"
+            />
+          ) : (
+            <ShoppingBasket className="w-5 h-5 sm:w-6 sm:h-6 text-[#DCF8C6] shrink-0" />
+          )}
           <span className="text-[14px] sm:text-xl font-bold tracking-tight truncate">{shopNameText(settings.shopName)}</span>
         </button>
 

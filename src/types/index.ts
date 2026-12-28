@@ -741,6 +741,7 @@ export interface CustomerIntroConfig {
   skipAfterSeconds: number;
   autoCloseSeconds: number;
   muted: boolean;
+  appIconUrl?: string;
   updatedAt?: string | null;
 }
 
@@ -753,6 +754,7 @@ export const DEFAULT_CUSTOMER_INTRO: CustomerIntroConfig = {
   skipAfterSeconds: 2,
   autoCloseSeconds: 6,
   muted: true,
+  appIconUrl: '',
   updatedAt: null,
 };
 

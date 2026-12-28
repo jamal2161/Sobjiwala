@@ -82,6 +82,7 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
   const [seeding, setSeeding] = useState(false);
   const [seedingExtra, setSeedingExtra] = useState(false);
   const [seedingRtc, setSeedingRtc] = useState(false);
+  const [bulkMarketBusy, setBulkMarketBusy] = useState<MarketKey | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const topAnchorRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -317,6 +318,69 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
         (error as Error)?.message || tr('পরিবর্তন করা যায়নি।', 'Could not update item.'),
         'error'
       );
+    }
+  };
+
+  const handleSetMarketVisibility = async (marketKey: MarketKey, makeVisible: boolean) => {
+    const items = products.filter((p) => getProductMarket(p) === marketKey);
+    const label = marketLabel(marketKey);
+    if (items.length === 0) {
+      onToast(
+        tr(`${label}-এ এখনো কোনো পণ্য নেই।`, `No items found in ${label} yet.`),
+        'info'
+      );
+      return;
+    }
+
+    const targets = items.filter((p) => (makeVisible ? p.isHidden : !p.isHidden));
+    if (targets.length === 0) {
+      onToast(
+        makeVisible
+          ? tr(
+              `${label}-এর সব পণ্য আগেই ভিজিবল আছে।`,
+              `All items in ${label} are already visible.`
+            )
+          : tr(
+              `${label}-এর সব পণ্য আগেই ইনভিজিবল আছে।`,
+              `All items in ${label} are already hidden.`
+            ),
+        'info'
+      );
+      return;
+    }
+
+    setBulkMarketBusy(marketKey);
+    try {
+      const targetIds = targets.map((p) => p.id);
+      const { error } = await supabase
+        .from('products')
+        .update({
+          is_hidden: !makeVisible,
+          updated_at: new Date().toISOString(),
+        })
+        .in('id', targetIds);
+      if (error) throw error;
+
+      onToast(
+        makeVisible
+          ? tr(
+              `${label}-এর ${num(targets.length)}টি পণ্য একসাথে ভিজিবল করা হয়েছে।`,
+              `Made all ${num(targets.length)} items in ${label} visible.`
+            )
+          : tr(
+              `${label}-এর ${num(targets.length)}টি পণ্য একসাথে ইনভিজিবল করা হয়েছে।`,
+              `Hid all ${num(targets.length)} items in ${label}.`
+            ),
+        'success'
+      );
+    } catch (error) {
+      onToast(
+        (error as Error)?.message ||
+          tr('একসাথে পরিবর্তন করা যায়নি।', 'Could not update market visibility.'),
+        'error'
+      );
+    } finally {
+      setBulkMarketBusy(null);
     }
   };
 
@@ -997,6 +1061,112 @@ export const AdminProductsView: React.FC<AdminProductsViewProps> = ({
           );
         })}
       </ScrollableTabBar>
+
+      {/* Bulk Show All / Hide All controls for each of the 5 markets */}
+      {marketFilter === 'all' ? (
+        <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-[#111B21]">
+                {tr('বাজারভিত্তিক এক ক্লিকে ভিজিবল / ইনভিজিবল', 'Show / Hide All by Market')}
+              </h3>
+              <p className="text-[11px] sm:text-xs text-[#54656F]">
+                {tr(
+                  'প্রতিটি বাজারের সব পণ্য একসাথে কাস্টমার অ্যাপে দেখান বা লুকিয়ে রাখুন।',
+                  'Make every item in a market visible or hidden for customers in one tap.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {MARKETS.map((m) => {
+              const items = products.filter((p) => getProductMarket(p) === m.key);
+              const visibleCount = items.filter((p) => !p.isHidden).length;
+              const hiddenCount = items.length - visibleCount;
+              const isBusy = bulkMarketBusy === m.key;
+              return (
+                <div
+                  key={m.key}
+                  className="rounded-2xl border border-slate-200 bg-[#F6F8F7]/70 p-3 flex flex-col gap-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-sm font-bold ${m.accentText}`}>
+                      {marketLabel(m.key)}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#54656F] tabular-nums">
+                      {tr(
+                        `ভিজিবল ${num(visibleCount)}/${num(items.length)}`,
+                        `${num(visibleCount)}/${num(items.length)} visible`
+                      )}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isBusy || items.length === 0 || hiddenCount === 0}
+                      onClick={() => handleSetMarketVisibility(m.key, true)}
+                      className="min-h-[38px] px-2.5 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition disabled:opacity-45"
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tr('সব ভিজিবল', 'Show All')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy || items.length === 0 || visibleCount === 0}
+                      onClick={() => handleSetMarketVisibility(m.key, false)}
+                      className="min-h-[38px] px-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition disabled:opacity-45"
+                    >
+                      <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tr('সব ইনভিজিবল', 'Hide All')}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (() => {
+        const activeMeta = MARKETS.find((m) => m.key === marketFilter) || MARKETS[0];
+        const visibleCount = filteredProducts.filter((p) => !p.isHidden).length;
+        const hiddenCount = filteredProducts.length - visibleCount;
+        const isBusy = bulkMarketBusy === marketFilter;
+        return (
+          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className={`text-sm sm:text-base font-bold ${activeMeta.accentText}`}>
+                {marketLabel(marketFilter)}
+              </p>
+              <p className="text-xs text-[#54656F] tabular-nums">
+                {tr(
+                  `মোট ${num(filteredProducts.length)}টি · ভিজিবল ${num(visibleCount)}টি · ইনভিজিবল ${num(hiddenCount)}টি`,
+                  `${num(filteredProducts.length)} total · ${num(visibleCount)} visible · ${num(hiddenCount)} hidden`
+                )}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center shrink-0">
+              <button
+                type="button"
+                disabled={isBusy || filteredProducts.length === 0 || hiddenCount === 0}
+                onClick={() => handleSetMarketVisibility(marketFilter, true)}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition disabled:opacity-45"
+              >
+                <Eye className="w-4 h-4 shrink-0" />
+                {isBusy ? tr('হচ্ছে...', 'Updating...') : tr('সব ভিজিবল করুন', 'Show All')}
+              </button>
+              <button
+                type="button"
+                disabled={isBusy || filteredProducts.length === 0 || visibleCount === 0}
+                onClick={() => handleSetMarketVisibility(marketFilter, false)}
+                className="min-h-[42px] px-3.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition disabled:opacity-45"
+              >
+                <EyeOff className="w-4 h-4 shrink-0" />
+                {isBusy ? tr('হচ্ছে...', 'Updating...') : tr('সব ইনভিজিবল করুন', 'Hide All')}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* One-click seed for 20 sample vegetables */}
       {products.length === 0 && (

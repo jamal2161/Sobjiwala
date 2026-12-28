@@ -5,6 +5,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useLanguage } from '../context/LanguageContext';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { getPortalUrl, isRunningInIframe, type AppPortal } from '../utils/appRoute';
+import { useCustomerAppIcon } from '../utils/customerIcon';
 
 interface PWAInstallButtonProps {
   portal?: AppPortal;
@@ -23,6 +24,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 }) => {
   const { isInstallable, isInstalled, inWrongStandalone, isIOS, install } = usePWAInstall(portal);
   const { tr } = useLanguage();
+  const customCustomerIcon = useCustomerAppIcon(portal === 'customer');
   const [showGuide, setShowGuide] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -95,7 +97,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       ? '/admin-192x192.png'
       : portal === 'rider'
       ? '/rider-192x192.png'
-      : '/pwa-192x192.png';
+      : customCustomerIcon || '/pwa-192x192.png';
 
   return (
     <>

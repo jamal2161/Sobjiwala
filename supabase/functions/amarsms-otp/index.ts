@@ -1,13 +1,14 @@
 // ============================================================================
-// সবজিওয়ালা (Sobjiwala) — BulkSMSBD SMS OTP Edge Function (Supabase / Deno)
+// সবজিওয়ালা (Sobjiwala) — AmarSMS (amarsms.com) SMS OTP Edge Function
 // Handles:
 //   1. action: "send_otp"       (purpose: "signup" | "reset")
 //   2. action: "verify_signup"  (creates confirmed phone Auth account)
 //   3. action: "verify_reset"   (resets password for customer/rider phone user)
 //
 // Required Supabase Edge Function Secrets (Dashboard → Edge Functions → Secrets):
-//   - BULKSMSBD_API_KEY      (your BulkSMSBD API Key)
-//   - BULKSMSBD_SENDER_ID    (your approved BulkSMSBD Sender ID)
+//   - AMARSMS_API_KEY        (your amarsms.com API Key)
+//   - AMARSMS_SENDER_ID      (your approved amarsms.com Sender ID)
+//   - AMARSMS_API_URL        (optional override; default: https://api.amarsms.com/v1/sms/send)
 //   - OTP_PEPPER             (optional extra random string for OTP hashing)
 //   - ALLOWED_ORIGINS        (optional comma-separated list of allowed origins)
 // (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are auto-injected by Supabase.)
@@ -23,7 +24,31 @@ const RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
 const MAX_OTP_PER_PHONE_HOUR = 5;
 const MAX_OTP_PER_IP_HOUR = 10;
 const MAX_VERIFY_ATTEMPTS = 5;
-const BULKSMSBD_ENDPOINT = 'https://bulksmsbd.net/api/smsapi';
+const DEFAULT_AMARSMS_ENDPOINT = 'https://api.amarsms.com/v1/sms/send';
+const SMS_REQUEST_TIMEOUT_MS = 15_000;
+
+function resolveAmarSmsEndpoint(): string | null {
+  const raw = (Deno.env.get('AMARSMS_API_URL') || DEFAULT_AMARSMS_ENDPOINT).trim();
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host === '169.254.169.254' ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 
 function buildCorsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get('origin') || '';
@@ -169,50 +194,91 @@ async function findUserByPhone(
   return null;
 }
 
-async function sendBulkSmsBd(
-  bdDigits: string,
+async function sendAmarSms(
+  localPhone: string,
   message: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const apiKey = (Deno.env.get('BULKSMSBD_API_KEY') || '').trim();
-  const senderId = (Deno.env.get('BULKSMSBD_SENDER_ID') || '').trim();
+  const apiKey = (Deno.env.get('AMARSMS_API_KEY') || '').trim();
+  const senderId = (Deno.env.get('AMARSMS_SENDER_ID') || '').trim();
+  const endpoint = resolveAmarSmsEndpoint();
 
   if (!apiKey || !senderId) {
     return {
       ok: false,
       error:
-        'BulkSMSBD API Key বা Sender ID এখনও Supabase Secrets-এ সেট করা হয়নি।',
+        'AmarSMS API Key বা Sender ID এখনও Supabase Secrets-এ সেট করা হয়নি (AMARSMS_API_KEY, AMARSMS_SENDER_ID)।',
     };
   }
 
-  const form = new URLSearchParams({
-    api_key: apiKey,
-    type: 'text',
-    number: bdDigits,
-    senderid: senderId,
-    message,
-  });
+  if (!endpoint) {
+    return {
+      ok: false,
+      error: 'AMARSMS_API_URL সঠিক HTTPS ঠিকানা নয়।',
+    };
+  }
 
-  const smsRes = await fetch(BULKSMSBD_ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form.toString(),
-  });
+  let smsRes: Response;
+  try {
+    smsRes = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        to: localPhone,
+        sender_id: senderId,
+        message,
+      }),
+      signal: AbortSignal.timeout(SMS_REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    return {
+      ok: false,
+      error: 'AmarSMS সার্ভারে সংযোগ করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+    };
+  }
 
   const rawText = await smsRes.text();
-  let parsed: { response_code?: number; error_message?: string; success_message?: string } = {};
+  let parsed: {
+    success?: boolean;
+    ok?: boolean;
+    status?: string | number | boolean;
+    error?: string | { message?: string };
+    message?: string;
+    error_message?: string;
+  } = {};
   try {
     parsed = JSON.parse(rawText);
   } catch {
     parsed = {};
   }
 
-  // BulkSMSBD returns response_code === 202 on successful SMS submission
-  if (!smsRes.ok || Number(parsed.response_code) !== 202) {
+  const statusText = typeof parsed.status === 'string' ? parsed.status.toLowerCase() : '';
+  const apiReportedError =
+    parsed.success === false ||
+    parsed.ok === false ||
+    parsed.status === false ||
+    statusText === 'error' ||
+    statusText === 'failed' ||
+    statusText === 'fail' ||
+    Boolean(parsed.error);
+
+  if (!smsRes.ok || apiReportedError) {
+    const detail =
+      (typeof parsed.error === 'string' ? parsed.error : parsed.error?.message) ||
+      parsed.error_message ||
+      parsed.message ||
+      '';
+    const safeDetail = detail
+      ? detail.replace(apiKey, '[redacted]').slice(0, 140)
+      : '';
     return {
       ok: false,
-      error:
-        parsed.error_message ||
-        `SMS পাঠানো যায়নি (BulkSMSBD কোড: ${parsed.response_code ?? smsRes.status})`,
+      error: safeDetail
+        ? `SMS পাঠানো যায়নি (AmarSMS: ${safeDetail})`
+        : `SMS পাঠানো যায়নি (AmarSMS স্ট্যাটাস: ${smsRes.status})`,
     };
   }
 
@@ -260,7 +326,8 @@ Deno.serve(async (req: Request) => {
   // ------------------------------------------------------------------
   if (action === 'send_otp') {
     const phone = normalizeBdPhone(body.phone);
-    const purpose = body.purpose === 'reset' ? 'reset' : body.purpose === 'signup' ? 'signup' : '';
+    const purpose =
+      body.purpose === 'reset' ? 'reset' : body.purpose === 'signup' ? 'signup' : '';
 
     if (!phone) {
       return jsonResponse(
@@ -291,7 +358,10 @@ Deno.serve(async (req: Request) => {
       }
       if (existingUser.role === 'admin') {
         return jsonResponse(
-          { error: 'অ্যাডমিন পাসওয়ার্ড SMS OTP দিয়ে রিসেট করা যাবে না — ইমেইল রিসেট ব্যবহার করুন।' },
+          {
+            error:
+              'অ্যাডমিন পাসওয়ার্ড SMS OTP দিয়ে রিসেট করা যাবে না — ইমেইল রিসেট ব্যবহার করুন।',
+          },
           403,
           corsHeaders
         );
@@ -352,13 +422,14 @@ Deno.serve(async (req: Request) => {
     const codeHash = await sha256Hex(`${phone.bdDigits}:${purpose}:${otp}:${otpPepper}`);
     const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
 
-    // Send SMS via BulkSMSBD first so we only record valid dispatched codes
+    // Send SMS via AmarSMS first so we only record valid dispatched codes
+    // (Single GSM-7 English segment keeps per-SMS cost lowest.)
     const smsText =
       purpose === 'signup'
         ? `Sobjiwala: Apnar notun account OTP holo ${otp}. Meyad 5 minute. Kauke share korben na.`
         : `Sobjiwala: Apnar password reset OTP holo ${otp}. Meyad 5 minute. Kauke share korben na.`;
 
-    const sendResult = await sendBulkSmsBd(phone.bdDigits, smsText);
+    const sendResult = await sendAmarSms(phone.local, smsText);
     if (!sendResult.ok) {
       return jsonResponse(
         { error: sendResult.error || 'OTP SMS পাঠানো যায়নি।' },

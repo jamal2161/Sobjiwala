@@ -18,6 +18,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { LanguageToggle } from './LanguageToggle';
 import { HERO_BANNER_IMAGE } from '../data/seedProducts';
 import type { AppPortal } from '../utils/appRoute';
+import { useCustomerAppIcon } from '../utils/customerIcon';
 import {
   captureReferralCodeFromUrl,
   normalizeReferralCode,
@@ -32,6 +33,7 @@ interface AuthScreenProps {
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onPortalChange }) => {
+  const customCustomerIcon = useCustomerAppIcon(portal === 'customer');
   const {
     loginWithGoogle,
     loginCustomerPhone,
@@ -307,7 +309,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ portal = 'customer', onP
           primaryBtn: 'bg-[#075E54] hover:bg-[#064e46]',
           accentBtn: 'bg-[#128C7E] hover:bg-[#0e7468]',
           badgeBg: 'bg-[#E8F5E9] text-[#075E54]',
-          iconSrc: '/pwa-192x192.png',
+          iconSrc: customCustomerIcon || '/pwa-192x192.png',
           brandTitle: tr('সবজিওয়ালা', 'Sobjiwala'),
           heroHeadline: tr('সকালের তাজা সবজি, এখন আপনার হাতের মুঠোয়', 'Fresh morning groceries, delivered to your door'),
           heroSub: tr(

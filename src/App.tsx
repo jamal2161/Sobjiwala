@@ -10,6 +10,13 @@ import { RiderApp } from './components/rider/RiderApp';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { InstallAppPopup } from './components/InstallAppPopup';
 import { applyPortalPwaMeta, detectAppPortal, getPortalPath, type AppPortal } from './utils/appRoute';
+import {
+  INTRO_CACHE_STORAGE_KEY,
+  applyCustomerDynamicIcons,
+  dispatchCustomerIconUpdated,
+  useCustomerAppIcon,
+} from './utils/customerIcon';
+import { mapCustomerIntroRow, supabase } from './lib/supabase';
 import { scrollToTopInstant } from './utils/scroll';
 
 const AppRouter: React.FC = () => {
@@ -53,8 +60,42 @@ const AppRouter: React.FC = () => {
     scrollToTopInstant();
   };
 
+  const customerAppIcon = useCustomerAppIcon(portal === 'customer');
+
   useEffect(() => {
     applyPortalPwaMeta(portal);
+    if (portal === 'customer') {
+      applyCustomerDynamicIcons(customerAppIcon);
+    }
+  }, [portal, customerAppIcon]);
+
+  // Lightweight bootstrap fetch for customer icon/intro so even unauthenticated launch & login screens show it
+  useEffect(() => {
+    if (portal !== 'customer') return;
+    let active = true;
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('settings')
+          .select('*')
+          .eq('id', 'customer_intro')
+          .maybeSingle();
+        if (!active || error || !data) return;
+        const mapped = mapCustomerIntroRow(data as Record<string, unknown>);
+        try {
+          window.localStorage.setItem(INTRO_CACHE_STORAGE_KEY, JSON.stringify(mapped));
+        } catch {
+          // Ignore storage quota errors
+        }
+        applyCustomerDynamicIcons(mapped.appIconUrl || '');
+        dispatchCustomerIconUpdated(mapped.appIconUrl || '');
+      } catch {
+        // Silent fallback to cached/default icon
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [portal]);
 
   let content: React.ReactNode;
@@ -74,9 +115,17 @@ const AppRouter: React.FC = () => {
         : ShoppingBasket;
     content = (
       <div className={`min-h-screen ${loadingBg} flex flex-col items-center justify-center gap-4 text-white p-6`}>
-        <div className="w-16 h-16 rounded-3xl bg-white/15 flex items-center justify-center animate-pulse">
-          <PortalIcon className="w-9 h-9 text-[#DCF8C6]" />
-        </div>
+        {portal === 'customer' && customerAppIcon ? (
+          <img
+            src={customerAppIcon}
+            alt={tr('সবজিওয়ালা', 'Sobjiwala')}
+            className="w-20 h-20 rounded-3xl object-cover bg-white border-2 border-[#DCF8C6]/70 shadow-lg animate-pulse"
+          />
+        ) : (
+          <div className="w-16 h-16 rounded-3xl bg-white/15 flex items-center justify-center animate-pulse">
+            <PortalIcon className="w-9 h-9 text-[#DCF8C6]" />
+          </div>
+        )}
         <h1 className="text-2xl font-bold tracking-tight">
           {portal === 'admin'
             ? tr('সবজিওয়ালা অ্যাডমিন', 'Sobjiwala Admin')

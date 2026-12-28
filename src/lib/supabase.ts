@@ -40,6 +40,7 @@ import {
   type ShopSettings,
 } from '../types';
 import { detectAppPortal, type AppPortal } from '../utils/appRoute';
+import { sanitizeCustomerIconUrl } from '../utils/customerIcon';
 
 export const SUPABASE_URL =
   (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
@@ -667,6 +668,7 @@ export function mapCustomerIntroRow(
     skipAfterSeconds: Math.min(5, Math.max(0, Number.isFinite(skipRaw) ? Math.round(skipRaw) : 2)),
     autoCloseSeconds: Math.min(15, Math.max(3, Number.isFinite(autoRaw) ? Math.round(autoRaw) : 6)),
     muted: typeof meta.muted === 'boolean' ? meta.muted : true,
+    appIconUrl: sanitizeCustomerIconUrl(meta.appIconUrl),
     updatedAt: (row.updated_at as string | null) ?? null,
   };
 }
@@ -679,6 +681,7 @@ export function buildCustomerIntroPayload(config: CustomerIntroConfig) {
     config.mode === 'image'
       ? config.mediaUrl.trim().slice(0, 420000)
       : config.mediaUrl.trim().slice(0, 2000);
+  const cleanAppIconUrl = sanitizeCustomerIconUrl(config.appIconUrl);
 
   return {
     id: 'customer_intro',
@@ -698,6 +701,7 @@ export function buildCustomerIntroPayload(config: CustomerIntroConfig) {
         skipAfterSeconds,
         autoCloseSeconds,
         muted: Boolean(config.muted),
+        appIconUrl: cleanAppIconUrl,
       },
     ],
     price_step: autoCloseSeconds,

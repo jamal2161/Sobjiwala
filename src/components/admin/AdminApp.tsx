@@ -1486,6 +1486,7 @@ export const AdminApp: React.FC = () => {
                 skipAfterSeconds: 2,
                 autoCloseSeconds: 6,
                 muted: true,
+                appIconUrl: '',
               }
             }
             shopName={shopNameText(settings.shopName)}
