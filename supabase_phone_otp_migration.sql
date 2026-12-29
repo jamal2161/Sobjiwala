@@ -1,5 +1,5 @@
 -- ============================================================================
--- সবজিওয়ালা (Sobjiwala) — AmarSMS (amarsms.com) Phone OTP Migration SQL
+-- সবজিওয়ালা (Sobjiwala) — AmarSMAmarSMSS (amarsms.com) Phone OTP Migration SQL
 -- Supabase Dashboard → SQL Editor → New Query → এই পুরো কোডটি পেস্ট করে Run করুন
 -- (আপনার আগের কোনো ডাটা মুছবে না!)
 -- ============================================================================

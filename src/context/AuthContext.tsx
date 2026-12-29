@@ -745,7 +745,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const callAmarSmsOtpFunction = async (body: Record<string, unknown>) => {
     let res: Response;
     try {
-      res = await fetch(`${SUPABASE_URL}/functions/v1/amarsms-otp`, {
+      res = await fetch(`${SUPABASE_URL}/functions/v1/rapid-worker`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -755,7 +755,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     } catch {
       throw new Error(
-        'OTP সার্ভারে পৌঁছানো যায়নি। ইন্টারনেট সংযোগ ও Supabase Edge Function "amarsms-otp" চেক করুন।'
+        'OTP সার্ভারে পৌঁছানো যায়নি। ইন্টারনেট সংযোগ ও Supabase Edge Function "rapid-worker" চেক করুন।'
       );
     }
 
@@ -772,12 +772,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!res.ok || payload.error) {
       if (res.status === 404 && payload.code === 'NOT_FOUND') {
         throw new Error(
-          'Supabase-এ "amarsms-otp" Edge Function এখনও Deploy করা হয়নি।'
+          'Supabase-এ "rapid-worker" Edge Function এখনও Deploy করা হয়নি।'
         );
       }
       if (res.status === 401) {
         throw new Error(
-          'Supabase → Edge Functions → "amarsms-otp" → Settings থেকে "Verify JWT" বন্ধ করুন।'
+          'Supabase → Edge Functions → "rapid-worker" → Settings থেকে "Verify JWT" বন্ধ করুন।'
         );
       }
       throw new Error(

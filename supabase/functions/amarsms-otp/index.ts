@@ -1,14 +1,14 @@
 // ============================================================================
-// সবজিওয়ালা (Sobjiwala) — AmarSMS (amarsms.com) SMS OTP Edge Function
+// সবজিওয়ালা (Sobjiwala) — Alpha SMS (sms.net.bd) Phone OTP Edge Function
 // Handles:
 //   1. action: "send_otp"       (purpose: "signup" | "reset")
 //   2. action: "verify_signup"  (creates confirmed phone Auth account)
 //   3. action: "verify_reset"   (resets password for customer/rider phone user)
 //
 // Required Supabase Edge Function Secrets (Dashboard → Edge Functions → Secrets):
-//   - AMARSMS_API_KEY        (your amarsms.com API Key)
-//   - AMARSMS_SENDER_ID      (your approved amarsms.com Sender ID)
-//   - AMARSMS_API_URL        (optional override; default: https://api.amarsms.com/v1/sms/send)
+//   - ALPHA_SMS_API_KEY      (or ALPHASMS_API_KEY / AMARSMS_API_KEY)
+//   - ALPHA_SMS_SENDER_ID    (optional approved masking Sender ID; or ALPHASMS_SENDER_ID / AMARSMS_SENDER_ID)
+//   - ALPHA_SMS_API_URL      (optional override; default: https://api.sms.net.bd/sendsms)
 //   - OTP_PEPPER             (optional extra random string for OTP hashing)
 //   - ALLOWED_ORIGINS        (optional comma-separated list of allowed origins)
 // (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are auto-injected by Supabase.)
@@ -24,11 +24,21 @@ const RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
 const MAX_OTP_PER_PHONE_HOUR = 5;
 const MAX_OTP_PER_IP_HOUR = 10;
 const MAX_VERIFY_ATTEMPTS = 5;
-const DEFAULT_AMARSMS_ENDPOINT = 'https://api.amarsms.com/v1/sms/send';
+const DEFAULT_ALPHASMS_ENDPOINT = 'https://api.sms.net.bd/sendsms';
 const SMS_REQUEST_TIMEOUT_MS = 15_000;
 
-function resolveAmarSmsEndpoint(): string | null {
-  const raw = (Deno.env.get('AMARSMS_API_URL') || DEFAULT_AMARSMS_ENDPOINT).trim();
+function readFirstEnv(names: string[]): string {
+  for (const name of names) {
+    const val = (Deno.env.get(name) || '').trim();
+    if (val) return val;
+  }
+  return '';
+}
+
+function resolveAlphaSmsEndpoint(): string | null {
+  const raw =
+    readFirstEnv(['ALPHA_SMS_API_URL', 'ALPHASMS_API_URL', 'AMARSMS_API_URL']) ||
+    DEFAULT_ALPHASMS_ENDPOINT;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== 'https:') return null;
@@ -194,27 +204,72 @@ async function findUserByPhone(
   return null;
 }
 
-async function sendAmarSms(
-  localPhone: string,
+function mapAlphaSmsError(code: number): string {
+  switch (code) {
+    case 400:
+      return 'SMS রিকোয়েস্টে প্রয়োজনীয় তথ্য সঠিক নয়।';
+    case 403:
+      return 'Alpha SMS API Key সঠিক নয় বা অনুমতি নেই।';
+    case 405:
+      return 'Alpha SMS API Key সঠিক নয় বা অনুমোদিত নয় (Authorization required)।';
+    case 410:
+      return 'Alpha SMS অ্যাকাউন্টের মেয়াদ শেষ হয়ে গেছে।';
+    case 413:
+      return 'Alpha SMS Sender ID সঠিক নয় বা অনুমোদিত নয়।';
+    case 414:
+      return 'SMS মেসেজ খালি ছিল।';
+    case 415:
+      return 'SMS মেসেজ অনেক বড় হয়ে গেছে।';
+    case 416:
+      return 'সঠিক বাংলাদেশি মোবাইল নম্বর পাওয়া যায়নি।';
+    case 417:
+      return 'Alpha SMS অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।';
+    case 420:
+      return 'SMS কন্টেন্ট ব্লক করা হয়েছে।';
+    default:
+      return '';
+  }
+}
+
+async function sendAlphaSms(
+  bdDigitsPhone: string,
   message: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const apiKey = (Deno.env.get('AMARSMS_API_KEY') || '').trim();
-  const senderId = (Deno.env.get('AMARSMS_SENDER_ID') || '').trim();
-  const endpoint = resolveAmarSmsEndpoint();
+  const apiKey = readFirstEnv([
+    'ALPHA_SMS_API_KEY',
+    'ALPHASMS_API_KEY',
+    'SMS_NET_BD_API_KEY',
+    'AMARSMS_API_KEY',
+  ]);
+  const senderId = readFirstEnv([
+    'ALPHA_SMS_SENDER_ID',
+    'ALPHASMS_SENDER_ID',
+    'SMS_NET_BD_SENDER_ID',
+    'AMARSMS_SENDER_ID',
+  ]);
+  const endpoint = resolveAlphaSmsEndpoint();
 
-  if (!apiKey || !senderId) {
+  if (!apiKey) {
     return {
       ok: false,
       error:
-        'AmarSMS API Key বা Sender ID এখনও Supabase Secrets-এ সেট করা হয়নি (AMARSMS_API_KEY, AMARSMS_SENDER_ID)।',
+        'Alpha SMS API Key এখনও Supabase Secrets-এ সেট করা হয়নি (ALPHA_SMS_API_KEY)।',
     };
   }
 
   if (!endpoint) {
     return {
       ok: false,
-      error: 'AMARSMS_API_URL সঠিক HTTPS ঠিকানা নয়।',
+      error: 'ALPHA_SMS_API_URL সঠিক HTTPS ঠিকানা নয়।',
     };
+  }
+
+  const formBody = new URLSearchParams();
+  formBody.set('api_key', apiKey);
+  formBody.set('to', bdDigitsPhone);
+  formBody.set('msg', message);
+  if (senderId) {
+    formBody.set('sender_id', senderId);
   }
 
   let smsRes: Response;
@@ -222,32 +277,25 @@ async function sendAmarSms(
     smsRes = await fetch(endpoint, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'application/json',
       },
-      body: JSON.stringify({
-        to: localPhone,
-        sender_id: senderId,
-        message,
-      }),
+      body: formBody.toString(),
       signal: AbortSignal.timeout(SMS_REQUEST_TIMEOUT_MS),
     });
   } catch {
     return {
       ok: false,
-      error: 'AmarSMS সার্ভারে সংযোগ করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+      error: 'Alpha SMS সার্ভারে সংযোগ করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।',
     };
   }
 
   const rawText = await smsRes.text();
   let parsed: {
-    success?: boolean;
-    ok?: boolean;
-    status?: string | number | boolean;
-    error?: string | { message?: string };
+    error?: number | string;
+    msg?: string;
     message?: string;
-    error_message?: string;
+    data?: Record<string, unknown>;
   } = {};
   try {
     parsed = JSON.parse(rawText);
@@ -255,30 +303,27 @@ async function sendAmarSms(
     parsed = {};
   }
 
-  const statusText = typeof parsed.status === 'string' ? parsed.status.toLowerCase() : '';
-  const apiReportedError =
-    parsed.success === false ||
-    parsed.ok === false ||
-    parsed.status === false ||
-    statusText === 'error' ||
-    statusText === 'failed' ||
-    statusText === 'fail' ||
-    Boolean(parsed.error);
+  const errorCode =
+    typeof parsed.error === 'number'
+      ? parsed.error
+      : typeof parsed.error === 'string' && /^\d+$/.test(parsed.error)
+      ? Number(parsed.error)
+      : NaN;
 
-  if (!smsRes.ok || apiReportedError) {
-    const detail =
-      (typeof parsed.error === 'string' ? parsed.error : parsed.error?.message) ||
-      parsed.error_message ||
-      parsed.message ||
-      '';
-    const safeDetail = detail
-      ? detail.replace(apiKey, '[redacted]').slice(0, 140)
-      : '';
+  // Alpha SMS (api.sms.net.bd/sendsms) returns { "error": 0, "msg": "Request successfully submitted", ... } on success
+  const isSuccess = smsRes.ok && errorCode === 0;
+  if (!isSuccess) {
+    const mapped = Number.isFinite(errorCode) ? mapAlphaSmsError(errorCode) : '';
+    const detail = (parsed.msg || parsed.message || '')
+      .replace(apiKey, '[redacted]')
+      .slice(0, 140);
     return {
       ok: false,
-      error: safeDetail
-        ? `SMS পাঠানো যায়নি (AmarSMS: ${safeDetail})`
-        : `SMS পাঠানো যায়নি (AmarSMS স্ট্যাটাস: ${smsRes.status})`,
+      error: mapped
+        ? `${mapped}${detail ? ` (${detail})` : ''}`
+        : detail
+        ? `SMS পাঠানো যায়নি (Alpha SMS: ${detail})`
+        : `SMS পাঠানো যায়নি (Alpha SMS স্ট্যাটাস: ${smsRes.status})`,
     };
   }
 
@@ -429,7 +474,7 @@ Deno.serve(async (req: Request) => {
         ? `Sobjiwala: Apnar notun account OTP holo ${otp}. Meyad 5 minute. Kauke share korben na.`
         : `Sobjiwala: Apnar password reset OTP holo ${otp}. Meyad 5 minute. Kauke share korben na.`;
 
-    const sendResult = await sendAmarSms(phone.local, smsText);
+    const sendResult = await sendAlphaSms(phone.bdDigits, smsText);
     if (!sendResult.ok) {
       return jsonResponse(
         { error: sendResult.error || 'OTP SMS পাঠানো যায়নি।' },
